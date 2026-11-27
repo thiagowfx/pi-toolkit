@@ -1,0 +1,11 @@
+{
+  "name": "pi-toolkit",
+  "version": "0.1.0",
+  "description": "Personal toolkit of pi extensions",
+  "private": true,
+  "type": "module",
+  "keywords": ["pi-package"],
+  "pi": {
+    "extensions": ["./extensions/scheduled-send/index.ts"]
+  }
+}
