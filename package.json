@@ -3,8 +3,10 @@
   "version": "0.1.0",
   "description": "Personal toolkit of pi extensions",
   "private": true,
+  "license": "BSD-2-Clause",
+  "author": "Thiago Perrotta <thiago@perrotta.dev>",
   "type": "module",
-  "keywords": ["pi-package"],
+  "keywords": ["pi-package", "pi-extension"],
   "pi": {
     "extensions": ["./extensions/scheduled-send/index.ts"]
   }

@@ -29,3 +29,7 @@ Local path (no copy; edits in this repo apply after `/reload`):
 
 Future: publish to npm or a git remote and install with
 `pi install npm:pi-toolkit` or `pi install git:<host>/<user>/pi-toolkit@<tag>`.
+
+## License
+
+[BSD-2-Clause](LICENSE)
