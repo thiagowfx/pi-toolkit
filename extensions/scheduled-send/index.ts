@@ -10,8 +10,10 @@
  *   or `1h: ...`, that delay is used and the prefix is stripped.
  * - Otherwise a picker offers preset delays.
  *
- * The message is sent with pi.sendUserMessage(): it starts a turn when the
- * agent is idle and queues as a follow-up when the agent is busy.
+ * The message is sent with pi.sendUserMessage() using deliverAs "followUp",
+ * the same delivery mode as Alt+Enter: it queues while the agent is busy and
+ * waits for it to finish, and it starts a turn immediately when the agent is
+ * idle.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -61,7 +63,7 @@ export default function (pi: ExtensionAPI) {
 
 			ctx.ui.setEditorText("");
 			const timer = setTimeout(() => {
-				pi.sendUserMessage(message);
+				pi.sendUserMessage(message, { deliverAs: "followUp" });
 				ctx.ui.notify(`Scheduled message sent after ${formatDelay(seconds)}`, "info");
 			}, seconds * 1000);
 			// Do not keep the process alive only for a pending timer.
