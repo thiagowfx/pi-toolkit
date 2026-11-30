@@ -16,6 +16,11 @@ Sends the current editor text after a delay instead of immediately.
   as a follow-up when the agent is busy.
 - Timers do not survive `/reload` or a restart.
 
+## Prompts
+
+- `/c` — commit files changed in this turn without pushing.
+- `/cp` — commit files changed in this turn and push.
+
 ## Install
 
 Local path (no copy; edits in this repo apply after `/reload`):
