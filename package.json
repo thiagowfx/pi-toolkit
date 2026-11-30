@@ -8,6 +8,7 @@
   "type": "module",
   "keywords": ["pi-package", "pi-extension"],
   "pi": {
-    "extensions": ["./extensions/scheduled-send/index.ts"]
+    "extensions": ["./extensions/scheduled-send/index.ts"],
+    "prompts": ["./prompts/*.md"]
   }
 }
