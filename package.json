@@ -6,9 +6,16 @@
   "license": "BSD-2-Clause",
   "author": "Thiago Perrotta <thiago@perrotta.dev>",
   "type": "module",
-  "keywords": ["pi-package", "pi-extension"],
+  "keywords": [
+    "pi-package",
+    "pi-extension"
+  ],
   "pi": {
-    "extensions": ["./extensions/scheduled-send/index.ts"],
-    "prompts": ["./prompts/*.md"]
+    "extensions": [
+      "./extensions/scheduled-send/index.ts"
+    ],
+    "prompts": [
+      "./prompts/*.md"
+    ]
   }
 }
