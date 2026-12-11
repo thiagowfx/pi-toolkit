@@ -20,6 +20,7 @@ Sends the current editor text after a delay instead of immediately.
 
 - `/c` — commit files changed in this turn without pushing.
 - `/cp` — commit files changed in this turn and push.
+- `/p` — push committed changes.
 
 ## Install
 
