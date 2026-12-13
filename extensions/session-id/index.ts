@@ -9,6 +9,6 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		if (ctx.mode !== "tui") return;
 		const id = ctx.sessionManager.getSessionId();
-		ctx.ui.setStatus("session-id", ctx.ui.theme.fg("dim", `session:${id}`));
+		ctx.ui.setStatus("session-id", ctx.ui.theme.fg("dim", `sid:${id}`));
 	});
 }
