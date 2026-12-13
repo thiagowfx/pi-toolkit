@@ -14,7 +14,8 @@
     "extensions": [
       "./extensions/double-paste/index.ts",
       "./extensions/pi-version/index.ts",
-      "./extensions/scheduled-send/index.ts"
+      "./extensions/scheduled-send/index.ts",
+      "./extensions/session-id/index.ts"
     ],
     "prompts": [
       "./prompts/*.md"
