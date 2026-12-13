@@ -13,6 +13,7 @@
   "pi": {
     "extensions": [
       "./extensions/double-paste/index.ts",
+      "./extensions/pi-version/index.ts",
       "./extensions/scheduled-send/index.ts"
     ],
     "prompts": [
