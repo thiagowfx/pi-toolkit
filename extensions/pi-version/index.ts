@@ -17,6 +17,7 @@ const VERSION_IN_PATH = /\/\.pi\/versions\/([^/]+)\//;
 const VERSION_IN_LAUNCHER = /^[A-Z][A-Z0-9_]*_PI_VERSION="([^"]+)"/m;
 // A launcher script is small; skip anything larger, such as a compiled binary.
 const MAX_LAUNCHER_BYTES = 1024 * 1024;
+const RECHECK_AFTER_MS = 60 * 60 * 1000;
 
 function runningVersion(): string | undefined {
   const candidates: string[] = [...process.argv, ...process.execArgv];
@@ -60,8 +61,16 @@ function update(ctx: ExtensionContext, running: string | undefined): void {
 
 export default function (pi: ExtensionAPI) {
   const running = runningVersion();
+  let lastCheck = 0;
 
-  // Check when the footer is likely to be read: at start, and after each agent run.
-  pi.on("session_start", async (_event, ctx) => update(ctx, running));
-  pi.on("agent_settled", async (_event, ctx) => update(ctx, running));
+  const check = (ctx: ExtensionContext) => {
+    lastCheck = Date.now();
+    update(ctx, running);
+  };
+
+  // Updates are rare: check at start, then at most hourly, piggybacking on agent runs.
+  pi.on("session_start", async (_event, ctx) => check(ctx));
+  pi.on("agent_settled", async (_event, ctx) => {
+    if (Date.now() - lastCheck >= RECHECK_AFTER_MS) check(ctx);
+  });
 }

@@ -37,7 +37,8 @@ Shows a footer warning when the running pi is outdated.
   (lazy-loaded features such as codemode fail until pi restarts).
 - **Yellow:** the `pi` launcher on `PATH` would start a different version
   (read from its `<NAME>_PI_VERSION="..."` line).
-- Checks at session start and after each agent run. No timer.
+- Checks at session start, then at most once an hour after an agent run.
+  No timer.
 - Sets no status on installs without that launcher layout.
 
 ### scheduled-send
