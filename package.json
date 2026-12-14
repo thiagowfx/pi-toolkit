@@ -17,7 +17,8 @@
       "./extensions/pi-version/index.ts",
       "./extensions/prompt-stash/index.ts",
       "./extensions/scheduled-send/index.ts",
-      "./extensions/session-id/index.ts"
+      "./extensions/session-id/index.ts",
+      "./extensions/titlebar-spinner/index.ts"
     ],
     "prompts": [
       "./prompts/*.md"
