@@ -61,16 +61,13 @@ function update(ctx: ExtensionContext, running: string | undefined): void {
 
 export default function (pi: ExtensionAPI) {
   const running = runningVersion();
-  let lastCheck = 0;
+  // A fresh process runs the launcher's version, so the first check can wait.
+  let lastCheck = Date.now();
 
-  const check = (ctx: ExtensionContext) => {
+  // Updates are rare: check at most hourly, piggybacking on agent runs.
+  pi.on("agent_settled", async (_event, ctx) => {
+    if (Date.now() - lastCheck < RECHECK_AFTER_MS) return;
     lastCheck = Date.now();
     update(ctx, running);
-  };
-
-  // Updates are rare: check at start, then at most hourly, piggybacking on agent runs.
-  pi.on("session_start", async (_event, ctx) => check(ctx));
-  pi.on("agent_settled", async (_event, ctx) => {
-    if (Date.now() - lastCheck >= RECHECK_AFTER_MS) check(ctx);
   });
 }
