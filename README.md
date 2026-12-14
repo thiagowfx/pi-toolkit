@@ -4,6 +4,31 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 
 ## Extensions
 
+| Extension | What it does | Footer status |
+| --- | --- | --- |
+| `alias` | `/clear` for `/new`, `/rename` for `/name` (shows current name with no argument) | none |
+| `double-paste` | Second paste expands collapsed `[paste #N]` markers inline | `paste again to expand` hint |
+| `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
+| `powerline-status` | Powerline footer: model, thinking level, cwd, git branch, context, cache, cost | replaces the footer |
+| `prompt-stash` | `Ctrl+S` stashes editor text; `Ctrl+Shift+S` pops; `/stash` lists | `[⎇ N stashed]` |
+| `scheduled-send` | `Alt+Shift+Enter` sends the editor text after a delay | none |
+| `session-id` | Current session ID, copyable for `pi --session <id>` | `sid:<uuid>` |
+| `titlebar-spinner` | Braille spinner in the terminal title while the agent works | none (sets the title) |
+
+### How the footer composes
+
+`powerline-status` replaces the footer and renders every status entry that
+other extensions publish via `ctx.ui.setStatus()`:
+
+```mermaid
+flowchart LR
+    session-id -- setStatus --> PS
+    prompt-stash -- setStatus --> PS
+    pi-version -- setStatus --> PS
+    double-paste -- setStatus --> PS
+    PS[powerline-status<br>setFooter] --> footer[Terminal footer]
+```
+
 ### pi-version
 
 Shows a footer warning when the running pi is outdated.
