@@ -15,6 +15,7 @@
       "./extensions/alias/index.ts",
       "./extensions/double-paste/index.ts",
       "./extensions/pi-version/index.ts",
+      "./extensions/prompt-stash/index.ts",
       "./extensions/scheduled-send/index.ts",
       "./extensions/session-id/index.ts"
     ],
