@@ -1,0 +1,502 @@
+/**
+ * Shows a one-line, goal-first recap of the session in a widget above the editor.
+ *
+ *   /recap        generate a fresh recap
+ *   (idle 5 min)  generate one recap after the agent settles and you stay idle
+ *   (resume)      show the saved recap when it is current, else regenerate
+ *
+ * The recap clears when you send a message. The latest recap persists in the
+ * session as a custom entry (never enters the LLM context) so a resumed
+ * session can show it without a model call.
+ *
+ * Generation uses the session model (ctx.model) with a fresh session ID per
+ * request, so recap requests never touch the conversation's continuation
+ * state or prompt cache.
+ */
+
+import { uuidv7 } from "@earendil-works/pi-ai";
+import {
+	buildSessionContext,
+	convertToLlm,
+	serializeConversation,
+	type ExtensionAPI,
+	type ExtensionContext,
+	type SessionEntry,
+	type Theme,
+} from "@earendil-works/pi-coding-agent";
+import {
+	truncateToWidth,
+	visibleWidth,
+	wrapTextWithAnsi,
+	type Component,
+	type TUI,
+} from "@earendil-works/pi-tui";
+
+const WIDGET_KEY = "session-recap";
+const ENTRY_TYPE = "session-recap";
+const IDLE_RECAP_DELAY_MS = 5 * 60_000;
+const REQUEST_TIMEOUT_MS = 30_000;
+// Escape-stripping below is a port of @tifan/pi-recap's sanitize.ts: model
+// output is rendered raw by the terminal, so control sequences must go.
+const MAX_RECAP_CHARS = 240;
+// Recency matters more than completeness for a recap, and write/edit tool
+// bodies dominate the size. The head keeps the original goal; the tail keeps
+// the current state.
+const MAX_CONVERSATION_CHARS = 60_000;
+const CONVERSATION_HEAD_CHARS = 4_000;
+
+const ICON = "※ ";
+const LABEL = `${ICON}recap: `;
+const MIN_RECAP_WIDTH = 12;
+const LOADING_FRAMES = ["⡿", "⣟", "⣯", "⣷", "⣾", "⣽", "⣻", "⢿"] as const;
+const LOADING_INTERVAL_MS = 70;
+
+const RECAP_SYSTEM_PROMPT = `You write compact recaps for an AI coding-agent session.
+
+Given the current session context, produce one plain-text sentence for the user to resume later.
+Start with the user's goal or reason for the session, inferred from user messages. Do not start with the assistant's answer.
+Then add the current state and the likely next action, only if they help resume.
+Target 140 characters. Never exceed 240 characters.
+No label, no prefix, no markdown. Do not mention yourself as "the assistant".
+
+Good: Planning a session-recap extension. Display and triggers decided; next write the widget component.
+Bad: I helped plan an extension. The recap will be one line; implementation is next.`;
+
+interface PersistedState {
+	version: 1;
+	recap: string;
+	contextLeafId: string | null;
+}
+
+interface State {
+	sessionActive: boolean;
+	runId: number;
+	recap: string;
+	visible: boolean;
+	stale: boolean;
+	abortController?: AbortController;
+	idleTimer?: ReturnType<typeof setTimeout>;
+}
+
+function createState(): State {
+	return {
+		sessionActive: false,
+		runId: 0,
+		recap: "",
+		visible: false,
+		stale: false,
+		abortController: undefined,
+		idleTimer: undefined,
+	};
+}
+
+// --- Terminal-output sanitization -------------------------------------------
+
+const ESC = 0x1b;
+const BEL = 0x07;
+const ST = 0x9c;
+
+function isControlCharacter(code: number): boolean {
+	return (code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f);
+}
+
+function isWhitespaceControl(code: number): boolean {
+	return code === 0x09 || code === 0x0a || code === 0x0b || code === 0x0c || code === 0x0d;
+}
+
+function skipCsiSequence(text: string, startIndex: number): number {
+	for (let index = startIndex; index < text.length; index++) {
+		const code = text.charCodeAt(index);
+		if (code >= 0x40 && code <= 0x7e) return index + 1;
+	}
+	return text.length;
+}
+
+function skipStringControl(text: string, startIndex: number): number {
+	for (let index = startIndex; index < text.length; index++) {
+		const code = text.charCodeAt(index);
+		if (code === BEL || code === ST) return index + 1;
+		if (code === ESC && text.charCodeAt(index + 1) === 0x5c) return index + 2;
+	}
+	return text.length;
+}
+
+function skipEscapeSequence(text: string, escapeIndex: number): number {
+	const nextCode = text.charCodeAt(escapeIndex + 1);
+	if (Number.isNaN(nextCode)) return escapeIndex + 1;
+
+	switch (nextCode) {
+		case 0x5b:
+			return skipCsiSequence(text, escapeIndex + 2);
+		case 0x5d:
+		case 0x50:
+		case 0x58:
+		case 0x5e:
+		case 0x5f:
+			return skipStringControl(text, escapeIndex + 2);
+		default:
+			if (nextCode === 0x20 || nextCode === 0x23 || nextCode === 0x25 || (nextCode >= 0x28 && nextCode <= 0x2f)) {
+				return Math.min(text.length, escapeIndex + 3);
+			}
+			return Math.min(text.length, escapeIndex + 2);
+	}
+}
+
+function truncatePrintableText(text: string, maxChars: number): string {
+	if (maxChars <= 0) return "";
+	const chars = Array.from(text);
+	if (chars.length <= maxChars) return text;
+	if (maxChars === 1) return "…";
+	return `${chars.slice(0, maxChars - 1).join("")}…`;
+}
+
+function sanitizeRecapText(text: string, maxChars = MAX_RECAP_CHARS): string {
+	let stripped = "";
+
+	for (let index = 0; index < text.length; ) {
+		const code = text.charCodeAt(index);
+
+		if (code === ESC) {
+			index = skipEscapeSequence(text, index);
+			continue;
+		}
+
+		if (code === 0x9b) {
+			index = skipCsiSequence(text, index + 1);
+			continue;
+		}
+
+		if (code === 0x90 || code === 0x98 || code === 0x9d || code === 0x9e || code === 0x9f) {
+			index = skipStringControl(text, index + 1);
+			continue;
+		}
+
+		if (isControlCharacter(code)) {
+			if (isWhitespaceControl(code)) stripped += " ";
+			index++;
+			continue;
+		}
+
+		stripped += text[index];
+		index++;
+	}
+
+	return truncatePrintableText(stripped.replace(/\s+/gu, " ").trim(), maxChars);
+}
+
+// --- Widget ------------------------------------------------------------------
+
+class RecapLine implements Component {
+	private readonly theme: Theme;
+	private readonly recap: string;
+
+	constructor(theme: Theme, recap: string) {
+		this.theme = theme;
+		this.recap = recap;
+	}
+
+	invalidate(): void {}
+
+	render(width: number): string[] {
+		if (width < MIN_RECAP_WIDTH) {
+			return [truncateToWidth(this.theme.fg("muted", `${LABEL}${this.recap}`), width)];
+		}
+
+		const contentWidth = width - visibleWidth(LABEL);
+		const wrapped = wrapTextWithAnsi(this.recap, contentWidth);
+		const lines = wrapped.length === 0 ? [""] : wrapped;
+		const indent = " ".repeat(visibleWidth(ICON));
+
+		return lines.map((line, index) => {
+			const prefix = index === 0 ? `${ICON}${this.theme.bold("recap:")} ` : indent;
+			return truncateToWidth(this.theme.fg("muted", `${prefix}${line}`), width);
+		});
+	}
+}
+
+class LoadingLine implements Component {
+	private readonly tui: TUI;
+	private readonly theme: Theme;
+	private readonly timer: ReturnType<typeof setInterval>;
+	private frameIndex = 0;
+
+	constructor(tui: TUI, theme: Theme) {
+		this.tui = tui;
+		this.theme = theme;
+		this.timer = setInterval(() => {
+			this.frameIndex++;
+			this.tui.requestRender();
+		}, LOADING_INTERVAL_MS);
+	}
+
+	dispose(): void {
+		clearInterval(this.timer);
+	}
+
+	invalidate(): void {}
+
+	render(width: number): string[] {
+		const frame = LOADING_FRAMES[this.frameIndex % LOADING_FRAMES.length] ?? LOADING_FRAMES[0];
+		return [truncateToWidth(this.theme.fg("dim", `${LABEL}${frame} generating…`), width)];
+	}
+}
+
+function showWidget(ctx: ExtensionContext, recap: string): void {
+	if (!ctx.hasUI) return;
+	const safe = sanitizeRecapText(recap);
+	if (!safe) {
+		hideWidget(ctx);
+		return;
+	}
+	ctx.ui.setWidget(WIDGET_KEY, (_tui, theme) => new RecapLine(theme, safe));
+}
+
+function showLoadingWidget(ctx: ExtensionContext): void {
+	if (!ctx.hasUI) return;
+	ctx.ui.setWidget(WIDGET_KEY, (tui, theme) => new LoadingLine(tui, theme));
+}
+
+function hideWidget(ctx: ExtensionContext): void {
+	if (!ctx.hasUI) return;
+	ctx.ui.setWidget(WIDGET_KEY, undefined);
+}
+
+// --- Persistence --------------------------------------------------------------
+
+function isRecapEntry(entry: SessionEntry): boolean {
+	return entry.type === "custom" && entry.customType === ENTRY_TYPE;
+}
+
+function isPersistedState(data: unknown): data is PersistedState {
+	if (!data || typeof data !== "object") return false;
+	const candidate = data as Partial<PersistedState>;
+	return (
+		candidate.version === 1 &&
+		typeof candidate.recap === "string" &&
+		(typeof candidate.contextLeafId === "string" || candidate.contextLeafId === null)
+	);
+}
+
+// The recap describes the conversation, not its own entry, so the leaf it
+// anchors to must skip recap entries.
+function currentContextLeafId(ctx: ExtensionContext): string | null {
+	const entry = ctx.sessionManager
+		.getBranch()
+		.toReversed()
+		.find((e) => !isRecapEntry(e));
+	return entry?.id ?? null;
+}
+
+// --- Generation ---------------------------------------------------------------
+
+function capConversation(text: string): string {
+	if (text.length <= MAX_CONVERSATION_CHARS) return text;
+	const head = text.slice(0, CONVERSATION_HEAD_CHARS);
+	const tail = text.slice(CONVERSATION_HEAD_CHARS - MAX_CONVERSATION_CHARS);
+	return `${head}\n[...]\n${tail}`;
+}
+
+function buildConversationText(ctx: ExtensionContext): string {
+	const { messages } = buildSessionContext(ctx.sessionManager.getBranch());
+	return capConversation(serializeConversation(convertToLlm(messages)));
+}
+
+function extractText(content: readonly { type: string; text?: string }[]): string {
+	return content
+		.filter((c): c is { type: "text"; text: string } => c.type === "text" && typeof c.text === "string")
+		.map((c) => c.text)
+		.join("\n");
+}
+
+async function generateRecap(
+	pi: ExtensionAPI,
+	ctx: ExtensionContext,
+	state: State,
+	options: { manual: boolean },
+): Promise<void> {
+	const conversation = buildConversationText(ctx);
+	if (!conversation.trim()) {
+		if (options.manual) ctx.ui.notify("session-recap: no conversation to recap yet", "info");
+		return;
+	}
+
+	const model = ctx.model;
+	if (!model) {
+		if (options.manual) ctx.ui.notify("session-recap: no model selected", "warning");
+		return;
+	}
+
+	if (options.manual) showLoadingWidget(ctx);
+
+	const runId = state.runId;
+	state.abortController?.abort();
+	const controller = new AbortController();
+	state.abortController = controller;
+	const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+
+	try {
+		const response = await ctx.modelRegistry
+			.streamSimple(
+				model,
+				{
+					systemPrompt: RECAP_SYSTEM_PROMPT,
+					messages: [
+						{
+							role: "user",
+							content: [{ type: "text", text: `## Current Session Context\n${conversation}` }],
+							timestamp: Date.now(),
+						},
+					],
+				},
+				{
+					reasoning: "low",
+					maxTokens: 1024,
+					maxRetries: 0,
+					cacheRetention: "none",
+					disableContinuation: true,
+					sessionId: uuidv7(),
+					timeoutMs: REQUEST_TIMEOUT_MS,
+					signal,
+				},
+			)
+			.result();
+
+		if (runId !== state.runId || !state.sessionActive || controller.signal.aborted) return;
+
+		// Provider/auth failures resolve with stopReason "error" rather than throwing.
+		if (response.stopReason === "error" || response.stopReason === "aborted") {
+			if (options.manual) {
+				hideWidget(ctx);
+				ctx.ui.notify(`session-recap: ${response.errorMessage ?? `request ${response.stopReason}`}`, "error");
+			}
+			return;
+		}
+
+		const recap = sanitizeRecapText(extractText(response.content));
+		if (!recap) {
+			if (options.manual) {
+				hideWidget(ctx);
+				ctx.ui.notify("session-recap: model returned an empty recap", "warning");
+			}
+			return;
+		}
+
+		state.recap = recap;
+		state.visible = true;
+		state.stale = false;
+		pi.appendEntry<PersistedState>(ENTRY_TYPE, {
+			version: 1,
+			recap,
+			contextLeafId: currentContextLeafId(ctx),
+		});
+		showWidget(ctx, recap);
+	} catch (error) {
+		// A superseded or aborted run must not report a failure in the new context.
+		if (runId !== state.runId || !state.sessionActive || controller.signal.aborted) return;
+		if (options.manual) {
+			hideWidget(ctx);
+			const message = error instanceof Error ? error.message : String(error);
+			ctx.ui.notify(`session-recap: ${message}`, "error");
+		}
+		// Automatic recaps are best-effort: keep the previous recap on transient failures.
+	} finally {
+		if (state.abortController === controller) state.abortController = undefined;
+	}
+}
+
+function restoreRecap(pi: ExtensionAPI, ctx: ExtensionContext, state: State): void {
+	const latest = ctx.sessionManager
+		.getBranch()
+		.toReversed()
+		.find((e) => isRecapEntry(e) && isPersistedState((e as { data?: unknown }).data));
+
+	if (latest && latest.id === ctx.sessionManager.getLeafId()) {
+		const data = (latest as { data: PersistedState }).data;
+		if (data.contextLeafId === currentContextLeafId(ctx)) {
+			state.recap = data.recap;
+			state.visible = true;
+			showWidget(ctx, data.recap);
+			return;
+		}
+	}
+
+	void generateRecap(pi, ctx, state, { manual: false }).catch(() => {});
+}
+
+function scheduleIdleRecap(pi: ExtensionAPI, ctx: ExtensionContext, state: State): void {
+	if (state.idleTimer) clearTimeout(state.idleTimer);
+	state.idleTimer = setTimeout(() => {
+		state.idleTimer = undefined;
+		if (!state.sessionActive || !state.stale || !ctx.isIdle()) return;
+		state.stale = false;
+		void generateRecap(pi, ctx, state, { manual: false }).catch(() => {});
+	}, IDLE_RECAP_DELAY_MS);
+}
+
+function clearIdleTimer(state: State): void {
+	if (!state.idleTimer) return;
+	clearTimeout(state.idleTimer);
+	state.idleTimer = undefined;
+}
+
+// --- Extension -----------------------------------------------------------------
+
+export default function (pi: ExtensionAPI) {
+	const state = createState();
+
+	pi.registerCommand("recap", {
+		description: "Generate a one-line session recap above the editor",
+		handler: async (_args, ctx) => {
+			clearIdleTimer(state);
+			await generateRecap(pi, ctx, state, { manual: true });
+		},
+	});
+
+	pi.on("session_start", (_event, ctx) => {
+		state.sessionActive = true;
+		state.runId++;
+		state.recap = "";
+		state.visible = false;
+		state.stale = false;
+		clearIdleTimer(state);
+		state.abortController?.abort();
+		state.abortController = undefined;
+		hideWidget(ctx);
+		restoreRecap(pi, ctx, state);
+	});
+
+	pi.on("input", (event, ctx) => {
+		if (event.source === "extension") return { action: "continue" as const };
+		clearIdleTimer(state);
+		if (!/^\/recap(?:\s|$)/u.test(event.text.trimStart())) {
+			state.visible = false;
+			hideWidget(ctx);
+		}
+		return { action: "continue" as const };
+	});
+
+	pi.on("before_agent_start", (_event, ctx) => {
+		state.runId++;
+		state.stale = false;
+		state.visible = false;
+		clearIdleTimer(state);
+		state.abortController?.abort();
+		state.abortController = undefined;
+		hideWidget(ctx);
+	});
+
+	pi.on("agent_settled", (_event, ctx) => {
+		if (!state.sessionActive) return;
+		state.stale = true;
+		scheduleIdleRecap(pi, ctx, state);
+	});
+
+	pi.on("session_shutdown", (_event, ctx) => {
+		state.sessionActive = false;
+		state.runId++;
+		clearIdleTimer(state);
+		state.abortController?.abort();
+		state.abortController = undefined;
+		hideWidget(ctx);
+	});
+}
