@@ -9,12 +9,12 @@
  * session as a custom entry (never enters the LLM context) so a resumed
  * session can show it without a model call.
  *
- * Generation uses the session model (ctx.model) with a fresh session ID per
+ * Generation uses the cheapest available model with a fresh session ID per
  * request, so recap requests never touch the conversation's continuation
  * state or prompt cache.
  */
 
-import { uuidv7 } from "@earendil-works/pi-ai";
+import { uuidv7, type Api, type Model } from "@earendil-works/pi-ai";
 import {
 	buildSessionContext,
 	convertToLlm,
@@ -289,6 +289,20 @@ function currentContextLeafId(ctx: ExtensionContext): string | null {
 
 // --- Generation ---------------------------------------------------------------
 
+// Recaps fire unattended, so they must not bill the session model's rate when
+// a cheaper authenticated model exists. Recap prompts are input-heavy (the
+// whole conversation in, one sentence out), so input price decides.
+function cheapestAvailableModel(ctx: ExtensionContext): Model<Api> | undefined {
+	const available = ctx.modelRegistry.getAvailable();
+	if (available.length === 0) return ctx.model;
+	return available.reduce((cheapest, m) =>
+		m.cost.input < cheapest.cost.input ||
+		(m.cost.input === cheapest.cost.input && m.cost.output < cheapest.cost.output)
+			? m
+			: cheapest,
+	);
+}
+
 function capConversation(text: string): string {
 	if (text.length <= MAX_CONVERSATION_CHARS) return text;
 	const head = text.slice(0, CONVERSATION_HEAD_CHARS);
@@ -320,9 +334,9 @@ async function generateRecap(
 		return;
 	}
 
-	const model = ctx.model;
+	const model = cheapestAvailableModel(ctx);
 	if (!model) {
-		if (options.manual) ctx.ui.notify("session-recap: no model selected", "warning");
+		if (options.manual) ctx.ui.notify("session-recap: no model available", "warning");
 		return;
 	}
 
@@ -367,7 +381,10 @@ async function generateRecap(
 		if (response.stopReason === "error" || response.stopReason === "aborted") {
 			if (options.manual) {
 				hideWidget(ctx);
-				ctx.ui.notify(`session-recap: ${response.errorMessage ?? `request ${response.stopReason}`}`, "error");
+				ctx.ui.notify(
+					`session-recap: ${response.errorMessage ?? `request ${response.stopReason}`} (${model.provider}/${model.id})`,
+					"error",
+				);
 			}
 			return;
 		}
