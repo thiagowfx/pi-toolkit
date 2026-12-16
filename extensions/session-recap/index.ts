@@ -291,16 +291,20 @@ function currentContextLeafId(ctx: ExtensionContext): string | null {
 
 // Recaps fire unattended, so they must not bill the session model's rate when
 // a cheaper authenticated model exists. Recap prompts are input-heavy (the
-// whole conversation in, one sentence out), so input price decides.
+// whole conversation in, one sentence out), so input price decides. On a tie,
+// non-Google providers win (user preference), then output price decides.
+function isGoogleModel(model: Model<Api>): boolean {
+	return /google|gemini/i.test(model.provider);
+}
+
 function cheapestAvailableModel(ctx: ExtensionContext): Model<Api> | undefined {
 	const available = ctx.modelRegistry.getAvailable();
 	if (available.length === 0) return ctx.model;
-	return available.reduce((cheapest, m) =>
-		m.cost.input < cheapest.cost.input ||
-		(m.cost.input === cheapest.cost.input && m.cost.output < cheapest.cost.output)
-			? m
-			: cheapest,
-	);
+	return available.reduce((cheapest, m) => {
+		if (m.cost.input !== cheapest.cost.input) return m.cost.input < cheapest.cost.input ? m : cheapest;
+		if (isGoogleModel(m) !== isGoogleModel(cheapest)) return isGoogleModel(m) ? cheapest : m;
+		return m.cost.output < cheapest.cost.output ? m : cheapest;
+	});
 }
 
 function capConversation(text: string): string {
