@@ -1,13 +1,14 @@
 /**
- * Shows a one-line, goal-first recap of the session in a widget above the editor.
+ * Shows recaps of the session in two forms:
  *
- *   /recap        generate a fresh recap
- *   (idle 5 min)  generate one recap after the agent settles and you stay idle
- *   (resume)      show the saved recap when it is current, else regenerate
+ *   /recap        generate a multi-line markdown recap card in the chat transcript
+ *   (idle 5 min)  generate a one-line recap in a widget above the editor, after the
+ *                 agent settles and you stay idle
+ *   (resume)      show the saved one-line recap when it is current, else regenerate
  *
- * The recap clears when you send a message. The latest recap persists in the
- * session as a custom entry (never enters the LLM context) so a resumed
- * session can show it without a model call.
+ * The widget recap clears when you send a message; the card stays in the
+ * transcript. Both persist in the session as custom entries (never entering the
+ * LLM context), so a resumed session shows them without a model call.
  *
  * Generation uses the cheapest available model with a fresh session ID per
  * request, so recap requests never touch the conversation's continuation
@@ -18,6 +19,7 @@ import { uuidv7, type Api, type Model } from "@earendil-works/pi-ai";
 import {
 	buildSessionContext,
 	convertToLlm,
+	getMarkdownTheme,
 	serializeConversation,
 	type ExtensionAPI,
 	type ExtensionContext,
@@ -25,6 +27,9 @@ import {
 	type Theme,
 } from "@earendil-works/pi-coding-agent";
 import {
+	Box,
+	Markdown,
+	Text,
 	truncateToWidth,
 	visibleWidth,
 	wrapTextWithAnsi,
@@ -34,11 +39,13 @@ import {
 
 const WIDGET_KEY = "session-recap";
 const ENTRY_TYPE = "session-recap";
+const CARD_ENTRY_TYPE = "session-recap-card";
 const IDLE_RECAP_DELAY_MS = 5 * 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 // Escape-stripping below is a port of @tifan/pi-recap's sanitize.ts: model
 // output is rendered raw by the terminal, so control sequences must go.
 const MAX_RECAP_CHARS = 240;
+const MAX_CARD_CHARS = 4_000;
 // Recency matters more than completeness for a recap, and write/edit tool
 // bodies dominate the size. The head keeps the original goal; the tail keeps
 // the current state.
@@ -62,10 +69,24 @@ No label, no prefix, no markdown. Do not mention yourself as "the assistant".
 Good: Planning a session-recap extension. Display and triggers decided; next write the widget component.
 Bad: I helped plan an extension. The recap will be one line; implementation is next.`;
 
+const CARD_SYSTEM_PROMPT = `You write compact markdown recap cards for an AI coding-agent session.
+
+Given the current session context, write a short markdown recap the user can resume from later.
+First line: the user's goal or reason for the session, inferred from user messages. No heading.
+Then 2-4 bullets with the current state, key decisions, and important file paths.
+Last line: the likely next action, prefixed with "Next:".
+Keep it under 80 words. No headings, no code blocks. Do not mention yourself as "the assistant".`;
+
 interface PersistedState {
 	version: 1;
 	recap: string;
 	contextLeafId: string | null;
+}
+
+interface CardState {
+	version: 1;
+	recap: string;
+	timestamp: number;
 }
 
 interface State {
@@ -184,6 +205,48 @@ function sanitizeRecapText(text: string, maxChars = MAX_RECAP_CHARS): string {
 	return truncatePrintableText(stripped.replace(/\s+/gu, " ").trim(), maxChars);
 }
 
+// Card variant: markdown structure (newlines, list markers) must survive, so
+// only escape sequences and non-newline control characters are stripped.
+function sanitizeCardText(text: string, maxChars = MAX_CARD_CHARS): string {
+	let stripped = "";
+
+	for (let index = 0; index < text.length; ) {
+		const code = text.charCodeAt(index);
+
+		if (code === ESC) {
+			index = skipEscapeSequence(text, index);
+			continue;
+		}
+
+		if (code === 0x9b) {
+			index = skipCsiSequence(text, index + 1);
+			continue;
+		}
+
+		if (code === 0x90 || code === 0x98 || code === 0x9d || code === 0x9e || code === 0x9f) {
+			index = skipStringControl(text, index + 1);
+			continue;
+		}
+
+		if (isControlCharacter(code)) {
+			stripped += code === 0x0a ? "\n" : " ";
+			index++;
+			continue;
+		}
+
+		stripped += text[index];
+		index++;
+	}
+
+	const collapsed = stripped
+		.split("\n")
+		.map((line) => line.replace(/[^\S\n]+/gu, " ").trimEnd())
+		.join("\n")
+		.replace(/\n{3,}/gu, "\n\n")
+		.trim();
+	return truncatePrintableText(collapsed, maxChars);
+}
+
 // --- Widget ------------------------------------------------------------------
 
 class RecapLine implements Component {
@@ -267,6 +330,10 @@ function isRecapEntry(entry: SessionEntry): boolean {
 	return entry.type === "custom" && entry.customType === ENTRY_TYPE;
 }
 
+function isCardEntry(entry: SessionEntry): boolean {
+	return entry.type === "custom" && entry.customType === CARD_ENTRY_TYPE;
+}
+
 function isPersistedState(data: unknown): data is PersistedState {
 	if (!data || typeof data !== "object") return false;
 	const candidate = data as Partial<PersistedState>;
@@ -277,13 +344,19 @@ function isPersistedState(data: unknown): data is PersistedState {
 	);
 }
 
-// The recap describes the conversation, not its own entry, so the leaf it
-// anchors to must skip recap entries.
+function isCardState(data: unknown): data is CardState {
+	if (!data || typeof data !== "object") return false;
+	const candidate = data as Partial<CardState>;
+	return candidate.version === 1 && typeof candidate.recap === "string" && typeof candidate.timestamp === "number";
+}
+
+// The recap describes the conversation, not its own entries, so the leaf it
+// anchors to must skip both recap entry types.
 function currentContextLeafId(ctx: ExtensionContext): string | null {
 	const entry = ctx.sessionManager
 		.getBranch()
 		.toReversed()
-		.find((e) => !isRecapEntry(e));
+		.find((e) => !isRecapEntry(e) && !isCardEntry(e));
 	return entry?.id ?? null;
 }
 
@@ -330,8 +403,9 @@ async function generateRecap(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
 	state: State,
-	options: { manual: boolean },
+	options: { manual: boolean; format?: "line" | "card" },
 ): Promise<void> {
+	const format = options.format ?? "line";
 	const conversation = buildConversationText(ctx);
 	if (!conversation.trim()) {
 		if (options.manual) ctx.ui.notify("session-recap: no conversation to recap yet", "info");
@@ -357,7 +431,7 @@ async function generateRecap(
 			.streamSimple(
 				model,
 				{
-					systemPrompt: RECAP_SYSTEM_PROMPT,
+					systemPrompt: format === "card" ? CARD_SYSTEM_PROMPT : RECAP_SYSTEM_PROMPT,
 					messages: [
 						{
 							role: "user",
@@ -390,6 +464,21 @@ async function generateRecap(
 					"error",
 				);
 			}
+			return;
+		}
+
+		if (format === "card") {
+			const card = sanitizeCardText(extractText(response.content));
+			hideWidget(ctx);
+			if (!card) {
+				ctx.ui.notify("session-recap: model returned an empty recap", "warning");
+				return;
+			}
+			pi.appendEntry<CardState>(CARD_ENTRY_TYPE, {
+				version: 1,
+				recap: card,
+				timestamp: Date.now(),
+			});
 			return;
 		}
 
@@ -426,12 +515,13 @@ async function generateRecap(
 }
 
 function restoreRecap(pi: ExtensionAPI, ctx: ExtensionContext, state: State): void {
-	const latest = ctx.sessionManager
-		.getBranch()
-		.toReversed()
-		.find((e) => isRecapEntry(e) && isPersistedState((e as { data?: unknown }).data));
+	const branch = ctx.sessionManager.getBranch();
+	const reversed = branch.toReversed();
+	const latest = reversed.find((e) => isRecapEntry(e) && isPersistedState((e as { data?: unknown }).data));
+	// A recap restores only when nothing but recap entries came after it.
+	const lastContent = reversed.find((e) => !isRecapEntry(e) && !isCardEntry(e));
 
-	if (latest && latest.id === ctx.sessionManager.getLeafId()) {
+	if (latest && lastContent && branch.indexOf(latest) > branch.indexOf(lastContent)) {
 		const data = (latest as { data: PersistedState }).data;
 		if (data.contextLeafId === currentContextLeafId(ctx)) {
 			state.recap = data.recap;
@@ -465,11 +555,27 @@ function clearIdleTimer(state: State): void {
 export default function (pi: ExtensionAPI) {
 	const state = createState();
 
+	pi.registerEntryRenderer<CardState>(CARD_ENTRY_TYPE, (entry, { expanded }, theme) => {
+		const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
+		box.addChild(new Text(theme.fg("accent", `${ICON}recap`)));
+		if (isCardState(entry.data)) {
+			box.addChild(
+				new Markdown(entry.data.recap, 0, 0, getMarkdownTheme(), {
+					color: (text) => theme.fg("muted", text),
+				}),
+			);
+			if (expanded) {
+				box.addChild(new Text(theme.fg("dim", new Date(entry.data.timestamp).toLocaleString())));
+			}
+		}
+		return box;
+	});
+
 	pi.registerCommand("recap", {
-		description: "Generate a one-line session recap above the editor",
+		description: "Generate a markdown recap card in the transcript",
 		handler: async (_args, ctx) => {
 			clearIdleTimer(state);
-			await generateRecap(pi, ctx, state, { manual: true });
+			await generateRecap(pi, ctx, state, { manual: true, format: "card" });
 		},
 	});
 
