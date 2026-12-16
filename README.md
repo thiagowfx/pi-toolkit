@@ -13,6 +13,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `prompt-stash` | `Ctrl+S` stashes editor text; `Ctrl+Shift+S` pops; `/stash` lists | `[⎇ N stashed]` |
 | `scheduled-send` | `Alt+Shift+Enter` sends the editor text after a delay | none |
 | `session-id` | Current session ID, copyable for `pi --session <id>` | `sid:<uuid>` |
+| `session-recap` | One-line goal-first recap above the editor: `/recap`, idle, and resume triggers | none (widget above the editor) |
 | `titlebar-spinner` | Braille spinner in the terminal title while the agent works | none (sets the title) |
 
 ### How the footer composes
@@ -40,6 +41,21 @@ Shows a footer warning when the running pi is outdated.
 - Checks at most once an hour, after an agent run. No timer, and no check at
   startup (a fresh process already runs the launcher's version).
 - Sets no status on installs without that launcher layout.
+
+### session-recap
+
+Shows a one-line, goal-first recap of the session in a widget above the editor.
+
+- **Manual:** `/recap` generates a fresh recap (with a spinner while it runs).
+- **Idle:** after the agent settles and you stay idle for 5 minutes, one
+  automatic recap fires.
+- **Resume:** reopening a session shows the saved recap instantly when it is
+  still current; otherwise it regenerates.
+- The recap clears when you send a message. The latest recap persists in the
+  session (outside the LLM context), so a resumed session shows it without a
+  model call.
+- Uses the session model; each request gets a fresh session ID and no cache
+  retention, so recaps never touch the conversation's continuation state.
 
 ### scheduled-send
 
