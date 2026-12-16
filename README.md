@@ -13,7 +13,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `prompt-stash` | `Ctrl+S` stashes editor text; `Ctrl+Shift+S` pops; `/stash` lists | `[⎇ N stashed]` |
 | `scheduled-send` | `Alt+Shift+Enter` sends the editor text after a delay | none |
 | `session-id` | Current session ID, copyable for `pi --session <id>` | `sid:<uuid>` |
-| `session-recap` | One-line goal-first recap above the editor: `/recap`, idle, and resume triggers | none (widget above the editor) |
+| `session-recap` | Markdown recap card on `/recap`; one-line widget recap on idle and resume | none (widget above the editor) |
 | `titlebar-spinner` | Braille spinner in the terminal title while the agent works | none (sets the title) |
 
 ### How the footer composes
@@ -44,16 +44,19 @@ Shows a footer warning when the running pi is outdated.
 
 ### session-recap
 
-Shows a one-line, goal-first recap of the session in a widget above the editor.
+Recaps the session in two forms.
 
-- **Manual:** `/recap` generates a fresh recap (with a spinner while it runs).
+- **Manual:** `/recap` generates a multi-line markdown recap card (goal, state,
+  next action) in the chat transcript, with a spinner while it runs. The card
+  persists in the session outside the LLM context, so a resumed session shows
+  it without a model call.
 - **Idle:** after the agent settles and you stay idle for 5 minutes, one
-  automatic recap fires.
-- **Resume:** reopening a session shows the saved recap instantly when it is
-  still current; otherwise it regenerates.
-- The recap clears when you send a message. The latest recap persists in the
-  session (outside the LLM context), so a resumed session shows it without a
-  model call.
+  automatic one-line recap appears in a widget above the editor.
+- **Resume:** reopening a session shows the saved one-line recap instantly
+  when it is still current; otherwise it regenerates.
+- The widget recap clears when you send a message. The latest widget recap
+  persists in the session (outside the LLM context), so a resumed session
+  shows it without a model call.
 - Uses the cheapest available model automatically (recap prompts are
   input-heavy, so input price decides; ties prefer non-Google models, then
   output price); each request gets a fresh session ID and no cache retention,
