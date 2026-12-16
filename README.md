@@ -55,9 +55,9 @@ Shows a one-line, goal-first recap of the session in a widget above the editor.
   session (outside the LLM context), so a resumed session shows it without a
   model call.
 - Uses the cheapest available model automatically (recap prompts are
-  input-heavy, so input price decides); each request gets a fresh session ID
-  and no cache retention, so recaps never touch the conversation's
-  continuation state.
+  input-heavy, so input price decides; ties prefer non-Google models, then
+  output price); each request gets a fresh session ID and no cache retention,
+  so recaps never touch the conversation's continuation state.
 
 ### scheduled-send
 
