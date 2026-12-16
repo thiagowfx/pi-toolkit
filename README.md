@@ -54,8 +54,10 @@ Shows a one-line, goal-first recap of the session in a widget above the editor.
 - The recap clears when you send a message. The latest recap persists in the
   session (outside the LLM context), so a resumed session shows it without a
   model call.
-- Uses the session model; each request gets a fresh session ID and no cache
-  retention, so recaps never touch the conversation's continuation state.
+- Uses the cheapest available model automatically (recap prompts are
+  input-heavy, so input price decides); each request gets a fresh session ID
+  and no cache retention, so recaps never touch the conversation's
+  continuation state.
 
 ### scheduled-send
 
