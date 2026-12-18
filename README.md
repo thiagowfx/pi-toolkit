@@ -203,8 +203,8 @@ consolidation pass over an Obsidian agent journal.
 - **State:** plan, batch lists, logs, and a lock under
   `~/.pi/agent/dream/runs/<run-id>/`. A failed run writes no report; the next
   automatic try waits 12 hours.
-- **Commands:** `/dream` (status), `/dream plan` (batches, no run),
-  `/dream run` (start now, also the first run).
+- **Commands:** `/dream` (status), `/dream-plan` (batches, no run),
+  `/dream-run` (start now, also the first run).
 
 ### scheduled-send
 
