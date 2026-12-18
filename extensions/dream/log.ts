@@ -97,15 +97,21 @@ function pickRun(arg: string | undefined): string {
 }
 
 function runnerAlive(runDir: string): boolean {
+	let pid: number;
 	try {
-		const pid = Number.parseInt(readFileSync(LOCK_FILE, "utf8").trim(), 10);
-		if (!(pid > 0)) return true; // A run is starting; the lock gets its PID in a moment.
-		process.kill(pid, 0);
-		const newest = readdir(RUNS_DIR).sort().pop();
-		return newest !== undefined && join(RUNS_DIR, newest) === runDir;
+		pid = Number.parseInt(readFileSync(LOCK_FILE, "utf8").trim(), 10);
 	} catch {
 		return false;
 	}
+	if (!(pid > 0)) return true; // A run is starting; the lock gets its PID in a moment.
+	try {
+		process.kill(pid, 0);
+	} catch (error) {
+		// EPERM: the runner is alive but this process cannot signal it. Only ESRCH means dead.
+		if ((error as { code?: string }).code !== "EPERM") return false;
+	}
+	const newest = readdir(RUNS_DIR).sort().pop();
+	return newest !== undefined && join(RUNS_DIR, newest) === runDir;
 }
 
 /** Same encoding pi uses for the default session directory of a working directory. */

@@ -95,6 +95,9 @@ log "start"
 for batch in "$run_dir"/batches/*.txt; do
   id=$(basename "$batch" .txt)
   log "batch $id start"
+  # The lock can be deleted while this runner lives (a sandboxed session cannot signal
+  # the runner to check it). Rewrite it with this script's pid at each batch boundary.
+  [ -s "$lock" ] || printf '%s\n' $$ > "$lock"
   "$pi" -p $opts --session-dir "$run_dir/sessions" --name "dream $run_id batch $id" "/skill:dream batch $run_dir $id" > "$run_dir/logs/$id.log" 2>&1
   log "batch $id exit $?"
 done
@@ -216,7 +219,9 @@ function runningPid(): number | undefined {
 		try {
 			process.kill(pid, 0);
 			return pid;
-		} catch {
+		} catch (error) {
+			// EPERM: the runner is alive but this sandbox cannot signal it. Only ESRCH means dead.
+			if ((error as { code?: string }).code === "EPERM") return pid;
 			// The runner died without removing its lock.
 		}
 	}
