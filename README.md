@@ -13,6 +13,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 
 | `double-paste` | Second paste expands collapsed `[paste #N]` markers inline | `paste again to expand` hint |
 | `dream` | Weekly: starts the `dream` skill headless in the background to consolidate an Obsidian agent journal | `dreaming` while a run is active |
+| `goal` | `/goal <condition>`: keeps the agent working until a model judges the condition met | `◎ goal <elapsed>` |
 | `persistent-pty` | `pty_session` tool: stateful interactive PTY sessions (shell/REPL/SSH) that survive across turns | `PTY: N active` |
 
 | `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
@@ -114,6 +115,33 @@ Asks a side question without touching the conversation.
   fallback attempt runs with the next-cheapest model.
 - Works while the agent runs; the command never becomes a steering or
   follow-up message. One question at a time.
+
+### goal
+
+Keeps the agent working until a condition holds, like Claude Code's
+[`/goal`](https://code.claude.com/docs/en/goal).
+
+- `/goal <condition>` sets the goal (replacing any active one) and starts a
+  run with the condition as the directive. `/goal` shows the status;
+  `/goal clear` removes it (`stop`, `off`, `reset`, `none`, `cancel` work too).
+- Each time the agent is about to stop (`agent_before_settle`), the cheapest
+  available model judges the condition against the conversation: **not met**
+  puts the reason in the transcript and the agent continues; **met** or
+  **impossible** clears the goal. One fallback attempt runs with the
+  next-cheapest model when the first fails or returns an unreadable verdict.
+- The evaluator cannot run tools, so write conditions the agent can prove in
+  the transcript ("`npm test` exits 0"). Add a bound such as "or stop after
+  20 turns" to cap the loop; the evaluator sees the evaluation count and the
+  elapsed time.
+- The goal pauses (stays set, stops the loop) after a failed run, a failed
+  evaluation, or 3 runs in a row without a tool call. Your next message
+  resumes it. `Esc` stops the current run and keeps the goal.
+- An active goal comes back on resume, with its timer reset. Evaluator cost
+  counts in the footer and `/session`.
+- Headless: `pi -p "/goal <condition>"` holds until the loop ends; pauses
+  print to stderr.
+- Not ported: Claude Code's deferral while background work runs, and its
+  idle check-ins.
 
 ### subagent
 
