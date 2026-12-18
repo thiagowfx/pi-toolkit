@@ -22,11 +22,17 @@
  * While sends are pending, the footer status shows the count and a countdown
  * to the next one. `/schedules` lists pending sends and cancels individual
  * ones; `/schedule-cancel` cancels all pending sends.
+ *
+ * While sends are pending, pi reports `working` over OSC 7501 instead of
+ * `done` or `idle`, so herdr-app and other agent dashboards do not show the
+ * session as finished. `blocked` and `error` reports pass through.
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	matchesKey,
+	type ProgramStatus,
+	type Terminal,
 	truncateToWidth,
 	type TuiMouseEvent,
 	type TuiMouseEventResult,
@@ -56,6 +62,11 @@ function formatCountdown(seconds: number): string {
 	return `${seconds}s`;
 }
 
+const clock = (t: number) => new Date(t).toTimeString().slice(0, 5);
+
+// Fallback for a fired send whose run never starts, so the status does not stay `working`.
+const RUN_START_GRACE_MS = 2000;
+
 interface PendingSend {
 	fireAt: number;
 	timer: ReturnType<typeof setTimeout>;
@@ -65,6 +76,69 @@ interface PendingSend {
 export default function (pi: ExtensionAPI) {
 	const pending: PendingSend[] = [];
 	let ticker: ReturnType<typeof setInterval> | undefined;
+
+	// Program status (OSC 7501, https://www.superlogical.com/rex/docs/build/program-status).
+	// Pi reports it and offers extensions no way to hold it at `working`, so we wrap the
+	// terminal's setProgramStatus: pi's reports go through programStatus() below.
+	let terminal: Terminal | undefined;
+	let forward: Terminal["setProgramStatus"] | undefined;
+	let wrapper: Terminal["setProgramStatus"] | undefined;
+	let original: Terminal["setProgramStatus"] | undefined;
+	// Pi reports `idle` at startup and on session switch, before session_start reaches us.
+	let piStatus: ProgramStatus = { state: "idle", app: "pi" };
+
+	function programStatus(): ProgramStatus {
+		if (pending.length === 0 || (piStatus.state !== "done" && piStatus.state !== "idle")) return piStatus;
+		const next = Math.min(...pending.map((p) => p.fireAt));
+		const count = `${pending.length} scheduled send${pending.length === 1 ? "" : "s"}`;
+		return { state: "working", app: piStatus.app, message: `${count}, next at ${clock(next)}` };
+	}
+
+	function reportProgramStatus() {
+		forward?.(programStatus());
+	}
+
+	function hookProgramStatus(ctx: ExtensionContext) {
+		if (ctx.mode !== "tui" || terminal) return;
+		// Component factories are the only way to reach the TUI, and with it the terminal.
+		// This widget renders no lines and goes away at once.
+		let found: Terminal | undefined;
+		ctx.ui.setWidget(
+			"scheduled-send-terminal",
+			(tui) => {
+				found = tui.terminal;
+				return { render: () => [], invalidate: () => {} };
+			},
+			{ placement: "belowEditor" },
+		);
+		ctx.ui.setWidget("scheduled-send-terminal", undefined);
+		if (!found) return;
+		const target = found;
+		const previous = target.setProgramStatus;
+		terminal = target;
+		original = previous;
+		forward = (status) => previous.call(target, status);
+		wrapper = (status) => {
+			piStatus = status;
+			reportProgramStatus();
+		};
+		target.setProgramStatus = wrapper;
+	}
+
+	function unhookProgramStatus() {
+		if (!terminal || !original) return;
+		if (terminal.setProgramStatus === wrapper) terminal.setProgramStatus = original;
+		forward?.(piStatus);
+		terminal = forward = wrapper = original = undefined;
+	}
+
+	pi.on("session_start", async (_event, ctx) => {
+		hookProgramStatus(ctx);
+	});
+
+	pi.on("session_shutdown", async () => {
+		unhookProgramStatus();
+	});
 
 	function updateStatus(ctx: { ui: { setStatus: (key: string, text?: string) => void } }) {
 		if (pending.length === 0) {
@@ -119,6 +193,16 @@ export default function (pi: ExtensionAPI) {
 			updateStatus(ctx);
 			pi.sendUserMessage(message, { deliverAs: "followUp" });
 			ctx.ui.notify(`Scheduled message sent after ${formatDelay(seconds)}`, "info");
+			// Reporting pi's resting status now would flash `done` before the run reports
+			// `working`, and herdr-app treats `done` as finished.
+			if (pending.length > 0) {
+				reportProgramStatus();
+			} else {
+				const grace = setTimeout(() => {
+					if (pending.length === 0 && ctx.isIdle()) reportProgramStatus();
+				}, RUN_START_GRACE_MS);
+				if (typeof grace === "object" && "unref" in grace) grace.unref();
+			}
 		}, seconds * 1000);
 		// Do not keep the process alive only for a pending timer.
 		if (typeof entry.timer === "object" && "unref" in entry.timer) entry.timer.unref();
@@ -128,6 +212,8 @@ export default function (pi: ExtensionAPI) {
 			if (typeof ticker === "object" && "unref" in ticker) ticker.unref();
 		}
 		updateStatus(ctx);
+		hookProgramStatus(ctx);
+		reportProgramStatus();
 		ctx.ui.notify(`Scheduled: sending in ${formatDelay(seconds)}`, "info");
 		return true;
 	}
@@ -157,7 +243,6 @@ export default function (pi: ExtensionAPI) {
 		description: "Show pending scheduled sends (↑/↓/j/k move, enter/x cancel, c cancel all; plain printout outside the TUI)",
 		handler: async (_args, ctx) => {
 			const sorted = () => [...pending].sort((a, b) => a.fireAt - b.fireAt);
-			const clock = (t: number) => new Date(t).toTimeString().slice(0, 5);
 			const remaining = (t: number) => formatCountdown(Math.max(0, Math.ceil((t - Date.now()) / 1000)));
 			const lineFor = (p: PendingSend) => `⏰ in ${remaining(p.fireAt)} · at ${clock(p.fireAt)} · ${p.preview}`;
 
@@ -204,12 +289,14 @@ export default function (pi: ExtensionAPI) {
 					if (!entry) return;
 					cancelEntry(entry);
 					updateStatus(ctx);
+					reportProgramStatus();
 					if (cursor >= sends.length - 1) cursor = Math.max(0, sends.length - 2);
 				};
 				const clearAll = () => {
 					confirmingClear = false;
 					for (const p of [...pending]) cancelEntry(p);
 					updateStatus(ctx);
+					reportProgramStatus();
 					cursor = 0;
 				};
 				return {
@@ -331,6 +418,7 @@ export default function (pi: ExtensionAPI) {
 			const count = pending.length;
 			for (const p of [...pending]) cancelEntry(p);
 			updateStatus(ctx);
+			reportProgramStatus();
 			ctx.ui.notify(count === 0 ? "No scheduled sends pending" : `Cancelled ${count} scheduled send${count === 1 ? "" : "s"}`, "info");
 		},
 	});
