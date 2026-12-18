@@ -17,6 +17,7 @@
       "./extensions/btw/index.ts",
       "./extensions/awake-guard/index.ts",
       "./extensions/double-paste/index.ts",
+      "./extensions/dream/index.ts",
       "./extensions/persistent-pty/index.ts",
       "./extensions/pi-version/index.ts",
       "./extensions/powerline-status/index.ts",

@@ -1,0 +1,435 @@
+/**
+ * Dream Extension
+ *
+ * Schedules the `dream` skill (thiagowfx/skills): a weekly consolidation pass over an
+ * Obsidian agent journal. On session start it checks whether a dream is due. When it is,
+ * it starts a detached runner that runs the skill headless, one `pi -p` per batch of
+ * session notes and then one consolidate run that writes the dream report. The runner
+ * outlives this session; `caffeinate -i` keeps the Mac awake while it runs.
+ *
+ * - Due: Friday to Sunday when no dream ran since the most recent Friday, or any day when
+ *   the last dream is more than MAX_GAP_DAYS old.
+ * - The newest `<agents>/reports/<YYYY-MM>/<YYYY-MM-DD HHMM> - dream.md` marks the last run.
+ *   With no report yet nothing starts automatically; `/dream run` starts the first one.
+ * - Config: `~/.pi/agent/dream/config.json`, e.g. `{"vault": "~/Documents/Notes",
+ *   "agentsDir": "98 agents", "model": "provider/id"}`. Without it the extension stays
+ *   inactive. Without `model`, runs use the model and thinking level of the session that
+ *   starts them.
+ * - Run state (plan, batches, logs, lock) lives under `~/.pi/agent/dream/`, not in the vault.
+ *
+ * Commands: `/dream` (status), `/dream plan` (batches, no run), `/dream run` (start now).
+ */
+
+import { spawn } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+const STATE_DIR = join(homedir(), ".pi", "agent", "dream");
+const CONFIG_FILE = join(STATE_DIR, "config.json");
+const LOCK_FILE = join(STATE_DIR, "lock");
+const RUNS_DIR = join(STATE_DIR, "runs");
+const CHILD_ENV = "PI_DREAM_CHILD";
+const STATUS_KEY = "dream";
+const CAFFEINATE = "/usr/bin/caffeinate";
+
+// Date.getDay(): 0 is Sunday, 5 is Friday.
+const DREAM_DAYS = new Set([5, 6, 0]);
+const FRIDAY = 5;
+const MAX_GAP_DAYS = 9;
+const FIRST_WINDOW_DAYS = 7;
+// A failed run writes no report, so the gate stays open; wait before the next automatic try.
+const RETRY_AFTER_MS = 12 * 60 * 60 * 1000;
+// A runner that holds the lock longer than this is gone (crash, reboot); the lock is stale.
+const STALE_LOCK_MS = 24 * 60 * 60 * 1000;
+// The lock is empty between its creation and the spawn.
+const STARTING_LOCK_MS = 60 * 1000;
+// Session-note bytes per batch, so one headless run fits its context.
+const BATCH_BYTES = 80_000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const REPORT_NAME = /^(\d{4})-(\d{2})-(\d{2}) (\d{2})(\d{2}) - dream\.md$/;
+const RUN_ID = /^(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})$/;
+const NO_TOPIC = "(no topic)";
+
+// Child pi processes must not inherit the herdr pane: the runner outlives it.
+const DROPPED_ENV = /^HC_/;
+
+const RUNNER = `#!/bin/sh
+# Dream runner, written by the pi dream extension: one headless pi run per batch, then consolidate.
+set -u
+run_dir=$1
+lock=$2
+trap 'rm -f "$lock"' EXIT
+trap 'rm -f "$lock"; exit 1' INT TERM HUP
+pi=\${PI_DREAM_PI:-pi}
+# Model ids hold no spaces; $opts is split on purpose.
+opts=""
+[ -n "\${PI_DREAM_MODEL:-}" ] && opts="--model $PI_DREAM_MODEL"
+[ -n "\${PI_DREAM_THINKING:-}" ] && opts="$opts --thinking $PI_DREAM_THINKING"
+run_id=$(basename "$run_dir")
+mkdir -p "$run_dir/logs"
+log() { printf '%s %s\\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$run_dir/status.log"; }
+log "start"
+for batch in "$run_dir"/batches/*.txt; do
+  id=$(basename "$batch" .txt)
+  log "batch $id start"
+  "$pi" -p $opts --name "dream $run_id batch $id" "/skill:dream batch $run_dir $id" > "$run_dir/logs/$id.log" 2>&1
+  log "batch $id exit $?"
+done
+log "consolidate start"
+"$pi" -p $opts --name "dream $run_id consolidate" "/skill:dream consolidate $run_dir" > "$run_dir/logs/consolidate.log" 2>&1
+log "consolidate exit $?"
+log "end"
+`;
+
+interface Config {
+	vault: string;
+	agentsDir: string;
+	/** `provider/id`; unset means the model of the session that starts the run. */
+	model?: string;
+}
+
+interface Model {
+	model?: string;
+	thinking?: string;
+}
+
+interface Group {
+	topic: string;
+	notes: string[];
+	bytes: number;
+}
+
+interface Batch {
+	id: string;
+	topics: string[];
+	notes: string[];
+}
+
+interface Plan {
+	runId: string;
+	vault: string;
+	agentsDir: string;
+	since: string;
+	report: string;
+	model?: string;
+	thinking?: string;
+	batches: Batch[];
+}
+
+interface Gate {
+	due: boolean;
+	reason: string;
+	next?: Date;
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+const ymd = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const hhmm = (d: Date) => `${pad(d.getHours())}${pad(d.getMinutes())}`;
+const stamp = (d: Date) => `${ymd(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+
+function readdir(dir: string): string[] {
+	try {
+		return readdirSync(dir);
+	} catch {
+		return [];
+	}
+}
+
+function loadConfig(): Config | undefined {
+	try {
+		const raw = JSON.parse(readFileSync(CONFIG_FILE, "utf8")) as Partial<Config>;
+		if (typeof raw.vault !== "string" || !raw.vault) return undefined;
+		return {
+			vault: raw.vault.replace(/^~(?=\/|$)/, homedir()),
+			agentsDir: typeof raw.agentsDir === "string" && raw.agentsDir ? raw.agentsDir : "98 agents",
+			model: typeof raw.model === "string" && raw.model ? raw.model : undefined,
+		};
+	} catch {
+		return undefined;
+	}
+}
+
+function lastDream(cfg: Config): Date | undefined {
+	const reports = join(cfg.vault, cfg.agentsDir, "reports");
+	let newest: Date | undefined;
+	for (const month of readdir(reports)) {
+		for (const name of readdir(join(reports, month))) {
+			const m = REPORT_NAME.exec(name);
+			if (!m) continue;
+			const date = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+			if (!newest || date > newest) newest = date;
+		}
+	}
+	return newest;
+}
+
+function lastAttempt(): { id: string; at: Date } | undefined {
+	let newest: { id: string; at: Date } | undefined;
+	for (const id of readdir(RUNS_DIR)) {
+		const m = RUN_ID.exec(id);
+		if (!m) continue;
+		const at = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+		if (!newest || at > newest.at) newest = { id, at };
+	}
+	return newest;
+}
+
+/** PID of the running runner, or 0 while a session is starting one; undefined when idle. */
+function runningPid(): number | undefined {
+	let text: string;
+	let age: number;
+	try {
+		text = readFileSync(LOCK_FILE, "utf8").trim();
+		age = Date.now() - statSync(LOCK_FILE).mtimeMs;
+	} catch {
+		return undefined;
+	}
+	if (!text && age < STARTING_LOCK_MS) return 0;
+	const pid = Number.parseInt(text, 10);
+	if (pid > 0 && age < STALE_LOCK_MS) {
+		try {
+			process.kill(pid, 0);
+			return pid;
+		} catch {
+			// The runner died without removing its lock.
+		}
+	}
+	try {
+		unlinkSync(LOCK_FILE);
+	} catch {
+		// Another session removed it first.
+	}
+	return undefined;
+}
+
+function startOfDay(d: Date): Date {
+	const day = new Date(d);
+	day.setHours(0, 0, 0, 0);
+	return day;
+}
+
+function mostRecentFriday(d: Date): Date {
+	const day = startOfDay(d);
+	day.setDate(day.getDate() - ((day.getDay() - FRIDAY + 7) % 7));
+	return day;
+}
+
+function gate(now: Date, last: Date | undefined): Gate {
+	if (!last) return { due: false, reason: "no dream yet; start the first one with /dream run" };
+	const gapDays = Math.floor((now.getTime() - last.getTime()) / DAY_MS);
+	if (gapDays > MAX_GAP_DAYS) return { due: true, reason: `last dream ${gapDays} days ago` };
+	const friday = mostRecentFriday(now);
+	if (DREAM_DAYS.has(now.getDay()) && last < friday) return { due: true, reason: "weekly dream" };
+	const nextFriday = new Date(friday);
+	nextFriday.setDate(nextFriday.getDate() + 7);
+	const gapLimit = new Date(last.getTime() + (MAX_GAP_DAYS + 1) * DAY_MS);
+	return { due: false, reason: "not due", next: nextFriday < gapLimit ? nextFriday : gapLimit };
+}
+
+function topicOf(path: string): string {
+	let head: string;
+	try {
+		head = readFileSync(path, "utf8").slice(0, 4096);
+	} catch {
+		return NO_TOPIC;
+	}
+	const fm = /^---\n([\s\S]*?)\n---/.exec(head);
+	const line = fm?.[1].split("\n").find((l) => /^topic:/.test(l));
+	const link = line ? /\[\[([^\]|#]+)/.exec(line) : null;
+	return link ? link[1].trim() : NO_TOPIC;
+}
+
+function sessionNotes(cfg: Config, since: Date): { path: string; bytes: number }[] {
+	const sessions = join(cfg.vault, cfg.agentsDir, "sessions");
+	const notes: { path: string; bytes: number }[] = [];
+	for (const month of readdir(sessions)) {
+		for (const name of readdir(join(sessions, month))) {
+			if (!name.endsWith(".md")) continue;
+			const rel = join(cfg.agentsDir, "sessions", month, name);
+			try {
+				const st = statSync(join(cfg.vault, rel));
+				if (st.isFile() && st.mtimeMs > since.getTime()) notes.push({ path: rel, bytes: st.size });
+			} catch {
+				// Removed while listing.
+			}
+		}
+	}
+	return notes.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+function windowStart(cfg: Config, now: Date): Date {
+	return lastDream(cfg) ?? new Date(now.getTime() - FIRST_WINDOW_DAYS * DAY_MS);
+}
+
+function makePlan(cfg: Config, now: Date, model: Model = {}): Plan {
+	const since = windowStart(cfg, now);
+	const groups = new Map<string, Group>();
+	for (const note of sessionNotes(cfg, since)) {
+		const topic = topicOf(join(cfg.vault, note.path));
+		const group = groups.get(topic) ?? { topic, notes: [], bytes: 0 };
+		group.notes.push(note.path);
+		group.bytes += note.bytes;
+		groups.set(topic, group);
+	}
+
+	// Keep a topic in one batch; a topic larger than BATCH_BYTES gets a batch of its own.
+	const batches: Batch[] = [];
+	let current: (Batch & { bytes: number }) | undefined;
+	for (const group of [...groups.values()].sort((a, b) => a.topic.localeCompare(b.topic))) {
+		if (!current || current.bytes + group.bytes > BATCH_BYTES) {
+			current = { id: pad(batches.length + 1), topics: [], notes: [], bytes: 0 };
+			batches.push(current);
+		}
+		current.topics.push(group.topic);
+		current.notes.push(...group.notes);
+		current.bytes += group.bytes;
+	}
+
+	const runId = `${ymd(now)}-${hhmm(now)}`;
+	return {
+		runId,
+		vault: cfg.vault,
+		agentsDir: cfg.agentsDir,
+		since: since.toISOString(),
+		report: join(cfg.agentsDir, "reports", ymd(now).slice(0, 7), `${ymd(now)} ${hhmm(now)} - dream.md`),
+		...model,
+		batches: batches.map(({ id, topics, notes }) => ({ id, topics, notes })),
+	};
+}
+
+function summarize(plan: Plan): string {
+	const notes = plan.batches.reduce((n, b) => n + b.notes.length, 0);
+	const topics = plan.batches.reduce((n, b) => n + b.topics.length, 0);
+	return `${plural(notes, "session note")}, ${plural(topics, "topic")}, ${plural(plan.batches.length, "batch", "batches")} (since ${stamp(new Date(plan.since))})`;
+}
+
+function childEnv(model: Model): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (!DROPPED_ENV.test(key)) env[key] = value;
+	}
+	env[CHILD_ENV] = "1";
+	if (model.model) env.PI_DREAM_MODEL = model.model;
+	if (model.thinking) env.PI_DREAM_THINKING = model.thinking;
+	return env;
+}
+
+/** Starts a run; returns a one-line outcome. */
+function startRun(cfg: Config, now: Date, model: Model): string {
+	mkdirSync(RUNS_DIR, { recursive: true });
+	if (runningPid() !== undefined) return "a dream is already running";
+	let lock: number;
+	try {
+		lock = openSync(LOCK_FILE, "wx");
+	} catch {
+		return "a dream is already running";
+	}
+	closeSync(lock);
+
+	const plan = makePlan(cfg, now, model);
+	if (plan.batches.length === 0) {
+		unlinkSync(LOCK_FILE);
+		return `nothing to dream: no session notes since ${stamp(new Date(plan.since))}`;
+	}
+
+	const runDir = join(RUNS_DIR, plan.runId);
+	mkdirSync(join(runDir, "batches"), { recursive: true });
+	writeFileSync(join(runDir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
+	for (const batch of plan.batches) writeFileSync(join(runDir, "batches", `${batch.id}.txt`), `${batch.notes.join("\n")}\n`);
+	const runner = join(runDir, "run.sh");
+	writeFileSync(runner, RUNNER, { mode: 0o755 });
+
+	const out = openSync(join(runDir, "runner.log"), "a");
+	try {
+		const caffeinate = existsSync(CAFFEINATE);
+		const command = caffeinate ? CAFFEINATE : "/bin/sh";
+		const args = [...(caffeinate ? ["-i", "/bin/sh"] : []), runner, runDir, LOCK_FILE];
+		const child = spawn(command, args, { cwd: cfg.vault, detached: true, stdio: ["ignore", out, out], env: childEnv(model) });
+		child.unref();
+		writeFileSync(LOCK_FILE, `${child.pid ?? ""}\n`);
+	} catch (error) {
+		unlinkSync(LOCK_FILE);
+		return `dream failed to start: ${error instanceof Error ? error.message : String(error)}`;
+	} finally {
+		closeSync(out);
+	}
+	return `dream started: ${summarize(plan)}. Log: ${join(runDir, "status.log")}`;
+}
+
+function lastStatusLine(runId: string): string | undefined {
+	try {
+		return readFileSync(join(RUNS_DIR, runId, "status.log"), "utf8").trimEnd().split("\n").pop();
+	} catch {
+		return undefined;
+	}
+}
+
+function status(cfg: Config, now: Date): string {
+	const last = lastDream(cfg);
+	const pid = runningPid();
+	const attempt = lastAttempt();
+	const g = gate(now, last);
+	const notes = sessionNotes(cfg, windowStart(cfg, now)).length;
+	const lines = [
+		`vault: ${cfg.vault}`,
+		`last dream: ${last ? `${stamp(last)} (${Math.floor((now.getTime() - last.getTime()) / DAY_MS)} days ago)` : "none"}`,
+		`window: ${plural(notes, "session note")} since ${stamp(windowStart(cfg, now))}`,
+	];
+	if (pid !== undefined) lines.push(`state: running${pid ? ` (pid ${pid})` : ""}${attempt ? `, ${lastStatusLine(attempt.id) ?? "starting"}` : ""}`);
+	else if (g.due) lines.push(`state: due (${g.reason})`);
+	else lines.push(`state: ${g.reason}${g.next ? `; next: ${stamp(g.next)}` : ""}`);
+	if (attempt) lines.push(`last run dir: ${join(RUNS_DIR, attempt.id)}`);
+	return lines.join("\n");
+}
+
+function updateStatus(ctx: ExtensionContext): void {
+	if (!ctx.hasUI) return;
+	ctx.ui.setStatus(STATUS_KEY, runningPid() !== undefined ? ctx.ui.theme.fg("dim", "dreaming") : undefined);
+}
+
+export default function (pi: ExtensionAPI) {
+	// The runner's pi processes load this package too; they must not start dreams.
+	if (process.env[CHILD_ENV] === "1" || process.env.PI_SUBAGENT_CHILD === "1") return;
+
+	const modelFor = (cfg: Config, ctx: ExtensionContext): Model =>
+		cfg.model
+			? { model: cfg.model }
+			: { model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined, thinking: pi.getThinkingLevel() };
+
+	pi.on("session_start", async (_event, ctx) => {
+		const cfg = loadConfig();
+		if (!cfg || !ctx.hasUI) return;
+		const now = new Date();
+		const g = gate(now, lastDream(cfg));
+		const attempt = lastAttempt();
+		const retrying = attempt && now.getTime() - attempt.at.getTime() < RETRY_AFTER_MS;
+		if (g.due && !retrying && runningPid() === undefined) ctx.ui.notify(`${startRun(cfg, now, modelFor(cfg, ctx))} (${g.reason})`, "info");
+		updateStatus(ctx);
+	});
+
+	pi.on("agent_settled", async (_event, ctx) => updateStatus(ctx));
+
+	pi.registerCommand("dream", {
+		description: "Weekly vault consolidation: /dream (status), /dream plan (batches, no run), /dream run (start now)",
+		handler: async (args, ctx) => {
+			const cfg = loadConfig();
+			if (!cfg) {
+				ctx.ui.notify(`dream is inactive: create ${CONFIG_FILE} with {"vault": "<path>"}`, "warning");
+				return;
+			}
+			const now = new Date();
+			const sub = args.trim();
+			if (sub === "run") ctx.ui.notify(startRun(cfg, now, modelFor(cfg, ctx)), "info");
+			else if (sub === "plan") {
+				const plan = makePlan(cfg, now);
+				const rows = plan.batches.map((b) => `${b.id}: ${plural(b.notes.length, "note")} · ${b.topics.join(", ")}`);
+				ctx.ui.notify([summarize(plan), ...rows].join("\n"), "info");
+			} else if (!sub) ctx.ui.notify(status(cfg, now), "info");
+			else ctx.ui.notify(`unknown argument "${sub}"; use /dream, /dream plan, or /dream run`, "warning");
+			updateStatus(ctx);
+		},
+	});
+}
