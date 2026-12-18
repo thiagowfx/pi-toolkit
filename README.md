@@ -199,7 +199,8 @@ consolidation pass over an Obsidian agent journal.
   `topic:`, packs them into batches, and starts a detached runner under
   `caffeinate -i`. The runner runs `pi -p "/skill:dream batch ..."` per batch,
   then `pi -p "/skill:dream consolidate ..."`, which writes the report. It
-  outlives the session that started it.
+  outlives the session that started it: it drops that session's sandbox
+  proxy, temp CA file, and sandbox opt-out, so its pi processes start their own.
 - **State:** plan, batch lists, logs, and a lock under
   `~/.pi/agent/dream/runs/<run-id>/`. A failed run writes no report; the next
   automatic try waits 12 hours.

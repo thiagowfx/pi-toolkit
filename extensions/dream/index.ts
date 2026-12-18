@@ -22,7 +22,7 @@
 
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -57,6 +57,24 @@ const DEFAULT_THINKING = "max";
 
 // Child pi processes must not inherit the herdr pane: the runner outlives it.
 const DROPPED_ENV = /^HC_/;
+// A sandboxed session publishes its own loopback proxy into process.env. The proxy dies with
+// that session, but the runner outlives it, so its pi processes must start their own.
+const SESSION_PROXY_ENV = [
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"http_proxy",
+	"https_proxy",
+	"NO_PROXY",
+	"no_proxy",
+	"ALL_PROXY",
+	"all_proxy",
+	"PI_SANDBOX_PROXY_TOKEN",
+	"PI_SANDBOX_SOCKS_PORT",
+];
+// Set by the sandbox; the session's opt-out must not carry over to a run that outlives it.
+const SESSION_SANDBOX_ENV = ["PI_SANDBOX_PROXY", "PI_SANDBOX_OPT_OUT"];
+// The session also writes a CA bundle under the temp dir and deletes it on exit.
+const SESSION_CA_ENV = ["NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO"];
 
 const RUNNER = `#!/bin/sh
 # Dream runner, written by the pi dream extension: one headless pi run per batch, then consolidate.
@@ -316,6 +334,10 @@ function childEnv(model: Model): NodeJS.ProcessEnv {
 	for (const [key, value] of Object.entries(process.env)) {
 		if (!DROPPED_ENV.test(key)) env[key] = value;
 	}
+	if (process.env.PI_SANDBOX_PROXY === "1") for (const key of SESSION_PROXY_ENV) delete env[key];
+	for (const key of SESSION_SANDBOX_ENV) delete env[key];
+	const tmp = tmpdir();
+	for (const key of SESSION_CA_ENV) if (env[key]?.startsWith(tmp)) delete env[key];
 	env[CHILD_ENV] = "1";
 	if (model.model) env.PI_DREAM_MODEL = model.model;
 	if (model.thinking) env.PI_DREAM_THINKING = model.thinking;
