@@ -16,8 +16,10 @@
  *   extension stays inactive. Without `model`, runs use the model of the session that starts
  *   them. `thinking` defaults to `max`; pi clamps it to what the model supports.
  * - Run state (plan, batches, logs, lock) lives under `~/.pi/agent/dream/`, not in the vault.
+ * - A run that stops before writing "end" is unfinished: the next `/dream-run` resumes it
+ *   instead of planning a new one. The runner skips batches with "exit 0" in status.log.
  *
- * Commands: `/dream` (status), `/dream-plan` (batches, no run), `/dream-run` (start now).
+ * Commands: `/dream` (status), `/dream-plan` (batches, no run), `/dream-run` (start or resume).
  */
 
 import { spawn } from "node:child_process";
@@ -94,6 +96,11 @@ log() { printf '%s %s\\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$run_dir/statu
 log "start"
 for batch in "$run_dir"/batches/*.txt; do
   id=$(basename "$batch" .txt)
+  # A resumed run skips the batches a previous attempt finished.
+  if grep -q "batch $id exit 0" "$run_dir/status.log" 2>/dev/null; then
+    log "batch $id skip (done)"
+    continue
+  fi
   log "batch $id start"
   # The lock can be deleted while this runner lives (a sandboxed session cannot signal
   # the runner to check it). Rewrite it with this script's pid at each batch boundary.
@@ -201,6 +208,28 @@ function lastAttempt(): { id: string; at: Date } | undefined {
 		if (!newest || at > newest.at) newest = { id, at };
 	}
 	return newest;
+}
+
+/** Newest run that stopped before writing "end", with its plan; undefined when there is none. */
+function unfinishedRun(): { runDir: string; plan: Plan; done: number } | undefined {
+	const last = lastAttempt();
+	if (!last) return undefined;
+	const runDir = join(RUNS_DIR, last.id);
+	let plan: Plan;
+	try {
+		plan = JSON.parse(readFileSync(join(runDir, "plan.json"), "utf8")) as Plan;
+	} catch {
+		return undefined;
+	}
+	let status = "";
+	try {
+		status = readFileSync(join(runDir, "status.log"), "utf8");
+	} catch {
+		// The runner died before its first line; the whole run is pending.
+	}
+	if (/^.* end$/m.test(status)) return undefined;
+	const done = (status.match(/^.* batch \S+ exit 0$/gm) ?? []).length;
+	return { runDir, plan, done };
 }
 
 /** PID of the running runner, or 0 while a session is starting one; undefined when idle. */
@@ -361,16 +390,25 @@ function startRun(cfg: Config, now: Date, model: Model): string {
 	}
 	closeSync(lock);
 
-	const plan = makePlan(cfg, now, model);
-	if (plan.batches.length === 0) {
-		unlinkSync(LOCK_FILE);
-		return `nothing to dream: no session notes since ${stamp(new Date(plan.since))}`;
+	const resume = unfinishedRun();
+	let plan: Plan;
+	let runDir: string;
+	if (resume) {
+		({ plan, runDir } = resume);
+		plan.model = model.model;
+		plan.thinking = model.thinking;
+		writeFileSync(join(runDir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
+	} else {
+		plan = makePlan(cfg, now, model);
+		if (plan.batches.length === 0) {
+			unlinkSync(LOCK_FILE);
+			return `nothing to dream: no session notes since ${stamp(new Date(plan.since))}`;
+		}
+		runDir = join(RUNS_DIR, plan.runId);
+		mkdirSync(join(runDir, "batches"), { recursive: true });
+		writeFileSync(join(runDir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
+		for (const batch of plan.batches) writeFileSync(join(runDir, "batches", `${batch.id}.txt`), `${batch.notes.join("\n")}\n`);
 	}
-
-	const runDir = join(RUNS_DIR, plan.runId);
-	mkdirSync(join(runDir, "batches"), { recursive: true });
-	writeFileSync(join(runDir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`);
-	for (const batch of plan.batches) writeFileSync(join(runDir, "batches", `${batch.id}.txt`), `${batch.notes.join("\n")}\n`);
 	const runner = join(runDir, "run.sh");
 	writeFileSync(runner, RUNNER, { mode: 0o755 });
 
@@ -388,7 +426,10 @@ function startRun(cfg: Config, now: Date, model: Model): string {
 	} finally {
 		closeSync(out);
 	}
-	return `dream started: ${summarize(plan)}. Log: ${join(runDir, "status.log")}`;
+	const log = join(runDir, "status.log");
+	return resume
+		? `dream resumed: ${plan.runId}, ${resume.done} of ${plural(plan.batches.length, "batch", "batches")} already done. Log: ${log}`
+		: `dream started: ${summarize(plan)}. Log: ${log}`;
 }
 
 function lastStatusLine(runId: string): string | undefined {
@@ -413,6 +454,8 @@ function status(cfg: Config, now: Date): string {
 	if (pid !== undefined) lines.push(`state: running${pid ? ` (pid ${pid})` : ""}${attempt ? `, ${lastStatusLine(attempt.id) ?? "starting"}` : ""}`);
 	else if (g.due) lines.push(`state: due (${g.reason})`);
 	else lines.push(`state: ${g.reason}${g.next ? `; next: ${stamp(g.next)}` : ""}`);
+	const unfinished = pid === undefined ? unfinishedRun() : undefined;
+	if (unfinished) lines.push(`unfinished: ${unfinished.plan.runId} (${unfinished.done} of ${plural(unfinished.plan.batches.length, "batch", "batches")} done); /dream-run resumes it`);
 	if (attempt) lines.push(`last run dir: ${join(RUNS_DIR, attempt.id)}`);
 	return lines.join("\n");
 }
