@@ -30,7 +30,7 @@
       "./extensions/subagent/index.ts",
       "./extensions/titlebar-spinner/index.ts",
       "./extensions/todo/index.ts",
-      "./extensions/working-verbs/index.ts"
+      "./extensions/spinner-verbs/index.ts"
     ],
     "prompts": [
       "./prompts/*.md"
