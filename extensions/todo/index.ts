@@ -2,7 +2,7 @@
  * Todo Extension
  *
  * A task list for the model: the `todo` tool, a live panel above the editor,
- * and `/todos` to print the list.
+ * and an interactive `/todos` overlay (↑/↓/j/k, enter, x, c).
  *
  * State lives in the session, not on disk. Each change appends a snapshot
  * entry, and session start, compaction, and tree navigation replay the last
@@ -15,8 +15,7 @@
  * the same, so sessions written by rpiv-todo still replay.
  */
 
-import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
-import { Text, truncateToWidth, type TUI } from "@earendil-works/pi-tui";
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";import { matchesKey, Text, truncateToWidth, type TUI } from "@earendil-works/pi-tui";
 import { type Static, type TUnsafe, Type } from "typebox";
 
 const TOOL_NAME = "todo";
@@ -56,7 +55,7 @@ interface Details {
 const TRANSITIONS: Record<Status, readonly Status[]> = {
 	pending: ["in_progress", "completed", "deleted"],
 	in_progress: ["pending", "completed", "deleted"],
-	completed: ["deleted"],
+	completed: ["pending", "deleted"],
 	deleted: [],
 };
 
@@ -398,6 +397,25 @@ export default function (pi: ExtensionAPI) {
 		if (ctx.hasUI) refresh();
 	};
 
+	/** Single write path for tool calls and the /todos overlay: apply, persist, refresh. Throws on invalid input. */
+	const mutate = (params: Params): { text: string; details: Details } => {
+		const result = apply(state, params);
+		state = result.state;
+		if (params.action === "clear") {
+			shownCompleted.clear();
+			hiddenCompleted.clear();
+		}
+		// A reopened task completed again earns its turn on the panel again.
+		if (params.action === "update" && params.status === "completed" && params.id !== undefined) {
+			hiddenCompleted.delete(params.id);
+		}
+		const details: Details = { action: params.action, params, tasks: state.tasks, nextId: state.nextId };
+		// Codemode calls never land as a toolResult on the branch, so persist explicitly.
+		if (result.changed) pi.appendEntry(STATE_ENTRY, details);
+		refresh();
+		return { text: result.text, details };
+	};
+
 	pi.on("session_start", (_event, ctx) => {
 		ui = ctx.hasUI ? ctx.ui : undefined;
 		mounted = false;
@@ -423,7 +441,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Todo",
 		description:
 			"Manage a task list for multi-step work. Actions: create (one task, or several independent ones via tasks[]), " +
-			"update, list, get, delete (tombstone), clear. Status: pending → in_progress → completed, plus deleted.",
+			"update, list, get, delete (tombstone), clear. Status: pending → in_progress → completed, and completed → pending to reopen, plus deleted.",
 		promptSnippet: "Manage a task list to track multi-step progress",
 		promptGuidelines: [
 			"Use todo for work with 3 or more steps, or when the user gives a list of tasks. Skip todo for one trivial task or a conversation.",
@@ -435,17 +453,8 @@ export default function (pi: ExtensionAPI) {
 		prepareArguments: decodeArgs,
 
 		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
-			const result = apply(state, params);
-			state = result.state;
-			if (params.action === "clear") {
-				shownCompleted.clear();
-				hiddenCompleted.clear();
-			}
-			const details: Details = { action: params.action, params, tasks: state.tasks, nextId: state.nextId };
-			// Codemode calls never land as a toolResult on the branch, so persist explicitly.
-			if (result.changed) pi.appendEntry(STATE_ENTRY, details);
-			refresh();
-			return { content: [{ type: "text", text: result.text }], details };
+			const { text, details } = mutate(params);
+			return { content: [{ type: "text", text }], details };
 		},
 
 		renderCall(args, theme) {
@@ -472,31 +481,128 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("todos", {
-		description: "Show the todo list, grouped by status",
+		description: "Show the todo list (↑/↓/j/k move, enter cycle status, x delete, c clear all; plain printout outside the TUI)",
 		handler: async (_args, ctx) => {
 			const visible = state.tasks.filter((t) => t.status !== "deleted");
 			if (visible.length === 0) {
 				ctx.ui.notify("No todos yet. Ask the agent to add some!", "info");
 				return;
 			}
-			const groups: Array<[string, Status, string]> = [
-				["In Progress", "in_progress", "◐"],
-				["Pending", "pending", "○"],
-				["Completed", "completed", "✓"],
-			];
-			const done = visible.filter((t) => t.status === "completed").length;
-			const lines = [`${done}/${visible.length} completed`];
-			for (const [title, status, mark] of groups) {
-				const tasks = visible.filter((t) => t.status === status);
-				if (tasks.length === 0) continue;
-				lines.push(`── ${title} ──`);
-				for (const t of tasks) {
-					const form = status === "in_progress" && t.activeForm ? ` (${clean(t.activeForm)})` : "";
-					const deps = t.blockedBy?.length ? `  ⛓ ${ids(t.blockedBy)}` : "";
-					lines.push(`  ${mark} #${t.id} ${clean(t.subject)}${form}${deps}`);
+			if (ctx.mode !== "tui") {
+				const groups: Array<[string, Status, string]> = [
+					["In Progress", "in_progress", "◐"],
+					["Pending", "pending", "○"],
+					["Completed", "completed", "✓"],
+				];
+				const done = visible.filter((t) => t.status === "completed").length;
+				const lines = [`${done}/${visible.length} completed`];
+				for (const [title, status, mark] of groups) {
+					const tasks = visible.filter((t) => t.status === status);
+					if (tasks.length === 0) continue;
+					lines.push(`── ${title} ──`);
+					for (const t of tasks) {
+						const form = status === "in_progress" && t.activeForm ? ` (${clean(t.activeForm)})` : "";
+						const deps = t.blockedBy?.length ? `  ⛓ ${ids(t.blockedBy)}` : "";
+						lines.push(`  ${mark} #${t.id} ${clean(t.subject)}${form}${deps}`);
+					}
 				}
+				ctx.ui.notify(lines.join("\n"), "info");
+				return;
 			}
-			ctx.ui.notify(lines.join("\n"), "info");
+			await ctx.ui.custom<void>((tui, theme, kb, close) => {
+				let cursor = 0;
+				let confirmingClear = false;
+				let error: string | undefined;
+				let cachedWidth: number | undefined;
+				let cachedLines: string[] | undefined;
+				const invalidate = () => {
+					cachedWidth = undefined;
+					cachedLines = undefined;
+				};
+				return {
+					invalidate,
+					render(width: number): string[] {
+						if (cachedLines && cachedWidth === width) return cachedLines;
+						const tasks = state.tasks.filter((t) => t.status !== "deleted");
+						const fit = (line: string) => truncateToWidth(line, width, "…");
+						const done = tasks.filter((t) => t.status === "completed").length;
+						const lines = [fit(theme.fg("accent", ` Todos (${done}/${tasks.length})`)), ""];
+						if (tasks.length === 0) {
+							lines.push(fit(theme.fg("dim", "  All tasks cleared.")));
+						} else {
+							tasks.forEach((t, i) => {
+								const mark = i === cursor ? theme.fg("accent", "❯") : " ";
+								lines.push(fit(`${mark} ${panelLine(t, theme, true)}`));
+							});
+						}
+						lines.push("");
+						if (confirmingClear) {
+							lines.push(fit(theme.fg("warning", `Clear all ${tasks.length} tasks? (y/n)`)));
+						} else if (error) {
+							lines.push(fit(theme.fg("error", error)));
+						} else {
+							lines.push(fit(theme.fg("dim", "↑/↓/j/k move · enter advance · x delete · c clear all · q/esc close")));
+						}
+						cachedWidth = width;
+						cachedLines = lines;
+						return lines;
+					},
+					handleInput(data: string): void {
+						error = undefined;
+						if (confirmingClear) {
+							if (matchesKey(data, "y")) {
+								confirmingClear = false;
+								try {
+									mutate({ action: "clear" });
+								} catch (e) {
+									error = e instanceof Error ? e.message : String(e);
+								}
+								cursor = 0;
+							} else if (matchesKey(data, "n") || matchesKey(data, "q") || kb.matches(data, "tui.select.cancel")) {
+								confirmingClear = false;
+							}
+							// Other keys keep the confirmation open.
+							invalidate();
+							tui.requestRender();
+							return;
+						}
+						if (kb.matches(data, "tui.select.cancel") || matchesKey(data, "ctrl+c") || matchesKey(data, "q")) {
+							close();
+							return;
+						}
+						const tasks = state.tasks.filter((t) => t.status !== "deleted");
+						if (tasks.length === 0) return;
+						if (kb.matches(data, "tui.select.up") || matchesKey(data, "k")) {
+							cursor = (cursor - 1 + tasks.length) % tasks.length;
+						} else if (kb.matches(data, "tui.select.down") || matchesKey(data, "j")) {
+							cursor = (cursor + 1) % tasks.length;
+						} else if (kb.matches(data, "tui.select.confirm")) {
+							const task = tasks[cursor];
+							const next =
+								task.status === "pending" ? "in_progress" : task.status === "in_progress" ? "completed" : "pending";
+							try {
+								mutate({ action: "update", id: task.id, status: next });
+							} catch (e) {
+								error = e instanceof Error ? e.message : String(e);
+							}
+						} else if (matchesKey(data, "x")) {
+							try {
+								mutate({ action: "delete", id: tasks[cursor].id });
+							} catch (e) {
+								error = e instanceof Error ? e.message : String(e);
+							}
+							const remaining = state.tasks.filter((t) => t.status !== "deleted");
+							if (cursor >= remaining.length) cursor = Math.max(0, remaining.length - 1);
+						} else if (matchesKey(data, "c")) {
+							confirmingClear = true;
+						} else {
+							return;
+						}
+						invalidate();
+						tui.requestRender();
+					},
+				};
+			});
 		},
 	});
 }
