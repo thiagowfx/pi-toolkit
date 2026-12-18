@@ -327,6 +327,11 @@ export default function (pi: ExtensionAPI) {
 		}
 
 		state.busy = true;
+		// Provider retries follow the session's retry settings instead of a
+		// hardcoded value, so btw answers behave like any other pi request.
+		const retry = ctx.getSettings().retry;
+		const maxRetries = retry?.enabled === false ? 0 : retry?.provider?.maxRetries;
+
 		const controller = new AbortController();
 		state.abortController = controller;
 		const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
@@ -347,7 +352,8 @@ export default function (pi: ExtensionAPI) {
 					{
 						reasoning: "low",
 						maxTokens: 2048,
-						maxRetries: 0,
+						maxRetries,
+						maxRetryDelayMs: retry?.provider?.maxRetryDelayMs,
 						cacheRetention: "none",
 						disableContinuation: true,
 						sessionId: uuidv7(),
