@@ -8,6 +8,7 @@
  * - Tool `subagent`: the model calls it when you ask, e.g. "do foo in a subagent".
  * - Command `/subagent <task>`: start one directly, without a model turn.
  * - Command `/subagents`: list runs; pick a running one to stop it.
+ * - Widget above the editor: one row per running child with its activity.
  *
  * Each child saves its session, so `pi --session <id>` opens its transcript.
  * Children stop when this session shuts down (quit, /new, /resume, /reload).
@@ -20,13 +21,14 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { getMarkdownTheme, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Box, Markdown, Text } from "@earendil-works/pi-tui";
+import { getMarkdownTheme, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
+import { Box, Markdown, Text, truncateToWidth, type TUI } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
 const CHILD_ENV = "PI_SUBAGENT_CHILD";
 const MESSAGE_TYPE = "subagent-result";
-const STATUS_KEY = "subagent";
+const WIDGET_KEY = "subagent";
+const MAX_WIDGET_ROWS = 6;
 const MAX_RUNNING = 8;
 const MAX_OUTPUT_CHARS = 50_000;
 const COLLAPSED_LINES = 12;
@@ -124,8 +126,10 @@ export default function (pi: ExtensionAPI) {
 
 	const running = () => runs.filter((r) => r.status === "running");
 
-	// One footer segment per running child; zero-padded keys keep them in id order.
-	const shownKeys = new Map<string, string>();
+	// Sticky widget above the editor, like the todo list: registered once while
+	// any child runs, repainted via requestRender(), removed when none run.
+	let tui: TUI | undefined;
+	let widgetRegistered = false;
 	let ticker: ReturnType<typeof setInterval> | undefined;
 
 	const stopTicker = () => {
@@ -133,23 +137,49 @@ export default function (pi: ExtensionAPI) {
 		ticker = undefined;
 	};
 
-	const refreshStatus = () => {
-		if (!active || !ui) return;
+	const renderWidget = (theme: Theme, width: number): string[] => {
+		const list = running();
+		if (list.length === 0) return [];
 		const now = Date.now();
-		const keys = new Map<string, string>();
-		for (const run of running()) {
-			const key = `${STATUS_KEY}-${String(run.id).padStart(3, "0")}`;
-			const text = ui.theme.fg("accent", `⧗ #${run.id} ${run.activity} ${formatElapsed(now - run.startedAt)}`);
-			keys.set(key, text);
-			if (shownKeys.get(key) !== text) ui.setStatus(key, text);
-		}
-		for (const key of shownKeys.keys()) if (!keys.has(key)) ui.setStatus(key, undefined);
-		shownKeys.clear();
-		for (const [key, text] of keys) shownKeys.set(key, text);
+		const fit = (line: string) => truncateToWidth(line, width, "…");
+		const shown = list.slice(0, MAX_WIDGET_ROWS);
+		const hidden = list.length - shown.length;
+		const lines = [fit(theme.fg("accent", `● Subagents (${list.length} running)`))];
+		shown.forEach((run, i) => {
+			const branch = i === shown.length - 1 && hidden === 0 ? "└─" : "├─";
+			const head = `${theme.fg("accent", `#${run.id}`)} ${run.activity} ${theme.fg("dim", formatElapsed(now - run.startedAt))}`;
+			lines.push(fit(`${theme.fg("dim", branch)} ${head} ${theme.fg("muted", `— ${oneLine(run.task, width)}`)}`));
+		});
+		if (hidden > 0) lines.push(fit(theme.fg("dim", `└─ +${hidden} more (/subagents)`)));
+		lines.push("");
+		return lines;
+	};
 
-		if (keys.size === 0) stopTicker();
-		else if (!ticker) {
-			ticker = setInterval(refreshStatus, 1000);
+	const refreshWidget = () => {
+		if (!active || !ui) return;
+		if (running().length === 0) {
+			stopTicker();
+			if (widgetRegistered) ui.setWidget(WIDGET_KEY, undefined);
+			widgetRegistered = false;
+			tui = undefined;
+			return;
+		}
+		if (!widgetRegistered) {
+			const host = ui;
+			host.setWidget(
+				WIDGET_KEY,
+				(t, theme) => {
+					tui = t;
+					return { render: (width: number) => renderWidget(host.theme ?? theme, width), invalidate: () => {} };
+				},
+				{ placement: "aboveEditor" },
+			);
+			widgetRegistered = true;
+		} else {
+			tui?.requestRender();
+		}
+		if (!ticker) {
+			ticker = setInterval(() => tui?.requestRender(), 1000);
 			ticker.unref();
 		}
 	};
@@ -157,7 +187,7 @@ export default function (pi: ExtensionAPI) {
 	const setActivity = (run: Run, activity: string) => {
 		if (run.activity === activity) return;
 		run.activity = activity;
-		refreshStatus();
+		tui?.requestRender();
 	};
 
 	const deliver = (run: Run) => {
@@ -220,7 +250,7 @@ export default function (pi: ExtensionAPI) {
 			run.error = error;
 			run.endedAt = Date.now();
 			run.proc = undefined;
-			refreshStatus();
+			refreshWidget();
 			deliver(run);
 		};
 
@@ -293,7 +323,7 @@ export default function (pi: ExtensionAPI) {
 			else finish("completed");
 		});
 
-		refreshStatus();
+		refreshWidget();
 		return run;
 	};
 
@@ -310,13 +340,16 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		active = true;
 		ui = ctx.ui;
-		refreshStatus();
+		widgetRegistered = false;
+		tui = undefined;
+		refreshWidget();
 	});
 
 	pi.on("session_shutdown", () => {
 		stopTicker();
-		for (const key of shownKeys.keys()) ui?.setStatus(key, undefined);
-		shownKeys.clear();
+		if (widgetRegistered) ui?.setWidget(WIDGET_KEY, undefined);
+		widgetRegistered = false;
+		tui = undefined;
 		active = false;
 		for (const run of running()) stop(run);
 	});
