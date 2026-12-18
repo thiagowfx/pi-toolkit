@@ -1,0 +1,119 @@
+/**
+ * Rotates a whimsical gerund in the working loader while the agent runs,
+ * in the style of Claude Code's status line: "Spelunking...", "Cogitating...".
+ *
+ * Uses ctx.ui.setWorkingMessage(), so the message survives loader recreations
+ * between turns. Restores the default "Working..." when the agent settles.
+ * No commands, no keys.
+ */
+
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+const VERBS = [
+	"Bebopping",
+	"Brewing",
+	"Cerebrating",
+	"Churning",
+	"Coalescing",
+	"Cogitating",
+	"Combobulating",
+	"Concocting",
+	"Conjuring",
+	"Contemplating",
+	"Crunching",
+	"Deliberating",
+	"Discombobulating",
+	"Divining",
+	"Elucidating",
+	"Fermenting",
+	"Finagling",
+	"Flibbertigibbeting",
+	"Forging",
+	"Frolicking",
+	"Germinating",
+	"Grokking",
+	"Ideating",
+	"Incubating",
+	"Inferring",
+	"Jiving",
+	"Manifesting",
+	"Marinating",
+	"Meandering",
+	"Moseying",
+	"Mulling",
+	"Noodling",
+	"Percolating",
+	"Perusing",
+	"Philosophising",
+	"Pontificating",
+	"Puttering",
+	"Puzzling",
+	"Reticulating",
+	"Ruminating",
+	"Scheming",
+	"Schlepping",
+	"Simmering",
+	"Smooshing",
+	"Spelunking",
+	"Stewing",
+	"Sussing",
+	"Synthesizing",
+	"Tinkering",
+	"Transmuting",
+	"Unfurling",
+	"Vibing",
+	"Whirring",
+	"Wibbling",
+	"Wrangling",
+];
+
+const ROTATE_MS = 1600;
+
+export default function (pi: ExtensionAPI) {
+	let timer: ReturnType<typeof setInterval> | null = null;
+	let lastVerb: string | null = null;
+
+	function rotate(ctx: ExtensionContext) {
+		let verb: string;
+		do {
+			verb = VERBS[Math.floor(Math.random() * VERBS.length)];
+		} while (verb === lastVerb);
+		lastVerb = verb;
+		ctx.ui.setWorkingMessage(ctx.ui.theme.fg("muted", `${verb}...`));
+	}
+
+	function start(ctx: ExtensionContext) {
+		if (timer) return;
+		rotate(ctx);
+		timer = setInterval(() => rotate(ctx), ROTATE_MS);
+	}
+
+	function stop(ctx: ExtensionContext) {
+		if (timer) {
+			clearInterval(timer);
+			timer = null;
+		}
+		lastVerb = null;
+		ctx.ui.setWorkingMessage();
+	}
+
+	pi.on("session_start", async (_event, ctx) => {
+		if (!ctx.hasUI) return;
+		stop(ctx);
+	});
+
+	pi.on("agent_start", async (_event, ctx) => {
+		if (!ctx.hasUI) return;
+		start(ctx);
+	});
+
+	pi.on("agent_settled", async (_event, ctx) => {
+		if (!ctx.hasUI) return;
+		stop(ctx);
+	});
+
+	pi.on("session_shutdown", async (_event, ctx) => {
+		if (!ctx.hasUI) return;
+		stop(ctx);
+	});
+}
