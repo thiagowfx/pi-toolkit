@@ -160,6 +160,12 @@ Sends the current editor text after a delay instead of immediately.
   e.g. `5m: summarize the log` (supports `s`, `m`, `h`).
 - Uses `pi.sendUserMessage()`: starts a turn when the agent is idle, queues
   as a follow-up when the agent is busy.
+- **Program status:** while sends are pending, pi reports `working` over
+  [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)
+  instead of `done` or `idle`, so herdr-app and other agent dashboards do not
+  show the session as finished. `blocked` and `error` pass through. The
+  extension wraps the terminal's `setProgramStatus`, because pi has no API
+  for it.
 - Timers do not survive `/reload` or a restart.
 
 ### todo
