@@ -68,7 +68,9 @@ Recaps the session in two forms.
 - Uses the cheapest available model automatically (recap prompts are
   input-heavy, so input price decides; ties prefer non-Google models, then
   output price); each request gets a fresh session ID and no cache retention,
-  so recaps never touch the conversation's continuation state.
+  so recaps never touch the conversation's continuation state. When the
+  cheapest model fails after its retries are exhausted, one fallback attempt
+  runs with the next-cheapest model.
 
 ### ask-user-question
 
