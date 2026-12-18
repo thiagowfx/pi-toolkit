@@ -82,7 +82,7 @@ the main session.
 - **Peek:** click a widget row (fullscreen TUI), or pick a run in
   `/subagents`, to open a live overlay: the child's tool calls, the last
   lines of each tool output, and its replies. `s` twice stops a running
-  child; `Esc` closes. A stopped child's result joins the context without
+  child; `Esc`, `q`, or a click on the widget closes it. A stopped child's result joins the context without
   starting a turn.
 - **Transcript:** each child saves its session, named `subagent: <task>`.
   Open it with `pi --session <id>` (the id is in the result message).
