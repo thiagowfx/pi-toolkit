@@ -223,7 +223,9 @@ consolidation pass over an Obsidian agent journal.
   `~/.pi/agent/dream/runs/<run-id>/`. A failed run writes no report; the next
   automatic try waits 12 hours.
 - **Commands:** `/dream` (status), `/dream-plan` (batches, no run),
-  `/dream-run` (start now, also the first run).
+  `/dream-run` (start now, also the first run). A run that stops before its
+  `end` line is unfinished: `/dream-run` resumes it instead of planning a new
+  one, and the runner skips the batches the previous attempt finished.
 - **Shell:** `just dream`, `just dream-plan`, and `just dream-run [provider/id]`
   run the same commands headless (`pi -p --no-session`), with no model call.
   `just dream-stop [run-id]` stops a live run: it kills the runner's process
