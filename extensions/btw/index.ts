@@ -230,7 +230,7 @@ class AnswerLines implements Component {
 	private readonly theme: Theme;
 	private readonly answer: string;
 	private cacheWidth = -1;
-	private cacheLines: string[] = [];
+	private cacheLines: readonly string[] = [];
 
 	constructor(theme: Theme, answer: string) {
 		this.theme = theme;
