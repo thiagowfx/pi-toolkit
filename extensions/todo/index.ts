@@ -529,7 +529,7 @@ export default function (pi: ExtensionAPI) {
 				// Mouse geometry, recorded on each render: local y of each task row and of the buttons line.
 				let rowY: number[] = [];
 				let buttonsY = -1;
-				let buttons: { x0: number; x1: number; action: "clear" | "close" }[] = [];
+				let buttons: { x0: number; x1: number; action: "clear" | "close" | "yes" | "no" }[] = [];
 				const invalidate = () => {
 					cachedWidth = undefined;
 					cachedLines = undefined;
@@ -551,6 +551,15 @@ export default function (pi: ExtensionAPI) {
 					} catch (e) {
 						error = e instanceof Error ? e.message : String(e);
 					}
+				};
+				const clearAll = () => {
+					confirmingClear = false;
+					try {
+						mutate({ action: "clear" });
+					} catch (e) {
+						error = e instanceof Error ? e.message : String(e);
+					}
+					cursor = 0;
 				};
 				const completeTask = (task: Task) => {
 					if (task.status === "completed") return;
@@ -592,20 +601,24 @@ export default function (pi: ExtensionAPI) {
 								fit(theme.fg("dim", "↑/↓/j/k move · enter advance · ⇧enter complete · n new · x delete · c clear all · q/esc close")),
 							);
 						}
-						const clearLabel = "[ clear all ]";
-						const closeLabel = "[ close ]";
+						const left = confirmingClear
+							? { label: "[ yes ]", action: "yes" as const }
+							: { label: "[ clear all ]", action: "clear" as const };
+						const right = confirmingClear
+							? { label: "[ no ]", action: "no" as const }
+							: { label: "[ close ]", action: "close" as const };
 						const prefix = "  ";
 						const gap = "  ";
 						buttons = [
-							{ x0: prefix.length, x1: prefix.length + clearLabel.length - 1, action: "clear" },
+							{ x0: prefix.length, x1: prefix.length + left.label.length - 1, action: left.action },
 							{
-								x0: prefix.length + clearLabel.length + gap.length,
-								x1: prefix.length + clearLabel.length + gap.length + closeLabel.length - 1,
-								action: "close",
+								x0: prefix.length + left.label.length + gap.length,
+								x1: prefix.length + left.label.length + gap.length + right.label.length - 1,
+								action: right.action,
 							},
 						];
 						buttonsY = lines.length;
-						lines.push(fit(`${prefix}${theme.fg("dim", clearLabel)}${gap}${theme.fg("dim", closeLabel)}`));
+						lines.push(fit(`${prefix}${theme.fg("dim", left.label)}${gap}${theme.fg("dim", right.label)}`));
 						cachedWidth = width;
 						cachedLines = lines;
 						return lines;
@@ -614,13 +627,7 @@ export default function (pi: ExtensionAPI) {
 						error = undefined;
 						if (confirmingClear) {
 							if (matchesKey(data, "y")) {
-								confirmingClear = false;
-								try {
-									mutate({ action: "clear" });
-								} catch (e) {
-									error = e instanceof Error ? e.message : String(e);
-								}
-								cursor = 0;
+								clearAll();
 							} else if (matchesKey(data, "n") || matchesKey(data, "q") || kb.matches(data, "tui.select.cancel")) {
 								confirmingClear = false;
 							}
@@ -688,9 +695,25 @@ export default function (pi: ExtensionAPI) {
 					},
 					handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
 						if (event.type !== "click" || event.button !== "left") return undefined;
-						// Like unmatched keys: clicks do not dismiss the confirmation or the input.
-						if (confirmingClear || creating) return { handled: true };
 						const tasks = state.tasks.filter((t) => t.status !== "deleted");
+						if (event.y === buttonsY) {
+							const hit = buttons.find((b) => event.x >= b.x0 && event.x <= b.x1);
+							if (hit) {
+								error = undefined;
+								if (hit.action === "close") {
+									close();
+									return { handled: true };
+								}
+								if (hit.action === "yes") clearAll();
+								else if (hit.action === "no") confirmingClear = false;
+								else if (tasks.length > 0) confirmingClear = true;
+								invalidate();
+								tui.requestRender();
+								return { handled: true };
+							}
+						}
+						// Like unmatched keys: other clicks do not dismiss the confirmation or the input.
+						if (confirmingClear || creating) return { handled: true };
 						const row = rowY.indexOf(event.y);
 						if (row !== -1 && tasks[row]) {
 							error = undefined;
@@ -700,20 +723,6 @@ export default function (pi: ExtensionAPI) {
 							invalidate();
 							tui.requestRender();
 							return { handled: true };
-						}
-						if (event.y === buttonsY) {
-							const hit = buttons.find((b) => event.x >= b.x0 && event.x <= b.x1);
-							if (hit?.action === "close") {
-								close();
-								return { handled: true };
-							}
-							if (hit?.action === "clear" && tasks.length > 0) {
-								error = undefined;
-								confirmingClear = true;
-								invalidate();
-								tui.requestRender();
-								return { handled: true };
-							}
 						}
 						return undefined;
 					},
