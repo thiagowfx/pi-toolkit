@@ -14,25 +14,23 @@
  *   at a short, periodic distance. Code fences, lists, tables, and headings reset it.
  *   The next LLM call gets a warning message appended.
  *
- * Four tiers, by repeat count (balanced preset 3/4/6/8):
- * - warning, elevated: a loop analysis report is appended to the tool result.
- * - critical: the report, plus a UI notification.
- * - blocked: the call is blocked. With a UI, a dialog can allow one more attempt.
+ * Four tiers, by repeat count:
+ * - 3x warning, 4x elevated: a loop analysis report is appended to the tool result.
+ * - 6x critical: the report, plus a UI notification.
+ * - 8x blocked: the call is blocked. With a UI, a dialog can allow one more attempt.
  *
- * Commands:
- * - /loop-guard: show the preset and the recent tool-call window.
- * - /loop-guard-preset <balanced|strict|relaxed|off>: set the sensitivity. The choice is
- *   stored in the session and comes back on resume. Without an argument, a dialog asks.
+ * No commands, no settings.
  *
  * Forked from the Loop & Chant Guard module of chenglong-liu/pi-toolkit (MIT, see LICENSE
- * in this directory). Dropped: the /toolkit command, module toggles, the usage tracker,
- * the on-disk config and event log, the special history for the ctx_reduce tool, and the
- * other toolkit modules. The detection logic and thresholds stay the same.
+ * in this directory). Dropped: the /toolkit command, module toggles, the sensitivity
+ * presets (balanced stays), the usage tracker, the on-disk config and event log, the
+ * special history for the ctx_reduce tool, and the other toolkit modules. The detection
+ * logic stays the same.
  */
 
 import { createHash } from "node:crypto";
 import { posix, resolve } from "node:path";
-import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 // --- Detector --------------------------------------------------------------------
 
@@ -43,22 +41,8 @@ const CONTENT_CHUNK_SIZE = 50;
 const CONTENT_LOOP_THRESHOLD = 10;
 const MAX_CONTENT_HISTORY_CHARS = 20000;
 
-interface LoopThresholds {
-	warning: number;
-	elevated: number;
-	critical: number;
-	blocked: number;
-	maxCyclePeriod: number;
-}
-
-type Preset = "balanced" | "strict" | "relaxed" | "off";
-const PRESETS: readonly Preset[] = ["balanced", "strict", "relaxed", "off"];
-
-const PRESET_THRESHOLDS: Record<Exclude<Preset, "off">, LoopThresholds> = {
-	balanced: { warning: 3, elevated: 4, critical: 6, blocked: 8, maxCyclePeriod: 8 },
-	strict: { warning: 2, elevated: 3, critical: 4, blocked: 5, maxCyclePeriod: 8 },
-	relaxed: { warning: 4, elevated: 6, critical: 8, blocked: 12, maxCyclePeriod: 8 },
-};
+const THRESHOLDS = { warning: 3, elevated: 4, critical: 6, blocked: 8 };
+const MAX_CYCLE_PERIOD = 8;
 
 interface RecordedToolCall {
 	toolCallId?: string;
@@ -241,11 +225,11 @@ function detectErrorStagnation(history: readonly RecordedToolCall[], pendingTool
 	return streak > 0 ? streak + 1 : 0;
 }
 
-function classifyLoopSeverity(repeatCount: number, thresholds: LoopThresholds): LoopSeverity {
-	if (repeatCount >= thresholds.blocked) return "blocked";
-	if (repeatCount >= thresholds.critical) return "critical";
-	if (repeatCount >= thresholds.elevated) return "elevated";
-	if (repeatCount >= thresholds.warning) return "warning";
+function classifyLoopSeverity(repeatCount: number): LoopSeverity {
+	if (repeatCount >= THRESHOLDS.blocked) return "blocked";
+	if (repeatCount >= THRESHOLDS.critical) return "critical";
+	if (repeatCount >= THRESHOLDS.elevated) return "elevated";
+	if (repeatCount >= THRESHOLDS.warning) return "warning";
 	return "none";
 }
 
@@ -306,40 +290,11 @@ function buildLoopAnalysisReport(check: LoopCheckResult, recentCalls: readonly R
 	return lines.join("\n");
 }
 
-function formatStatus(preset: Preset, thresholds: LoopThresholds, history: readonly RecordedToolCall[]): string {
-	const rule = "─".repeat(82);
-	const header =
-		preset === "off"
-			? "loop-guard · OFF"
-			: `loop-guard · ${preset.toUpperCase()}   [warn:${thresholds.warning}x  elevated:${thresholds.elevated}x  critical:${thresholds.critical}x  block:${thresholds.blocked}x  period:≤${thresholds.maxCyclePeriod}]`;
-
-	const collapsed: Array<{ toolName: string; argsPreview: string; isError: boolean; count: number }> = [];
-	for (const item of history) {
-		const prev = collapsed[collapsed.length - 1];
-		if (prev && prev.toolName === item.toolName && prev.argsPreview === item.argsPreview && prev.isError === Boolean(item.isError)) {
-			prev.count++;
-		} else {
-			collapsed.push({ toolName: item.toolName, argsPreview: item.argsPreview, isError: Boolean(item.isError), count: 1 });
-		}
-	}
-
-	const lines = [header, rule, `${padRight("#", 4)}${padRight("STATE", 7)}${padRight("COUNT", 7)}${padRight("TOOL", 16)}TARGET`, rule];
-	const rows = collapsed.slice(-8);
-	if (rows.length === 0) lines.push("    (no tool calls recorded in current window)");
-	rows.forEach((r, i) => {
-		lines.push(`${padRight(String(i + 1).padStart(2, "0"), 4)}${padRight(r.isError ? "ERR" : "OK", 7)}${padRight(`${r.count}x`, 7)}${padRight(r.toolName, 16)}${r.argsPreview}`);
-	});
-	lines.push(rule, "Change the sensitivity with /loop-guard-preset <balanced|strict|relaxed|off>.");
-	return lines.join("\n");
-}
-
 class ToolCallLoopDetector {
 	private history: RecordedToolCall[] = [];
 	private readonly maxHistory = 128;
 	private readonlySigCounts = new Map<string, number>();
 	private fileLineHits = new Map<string, Map<number, number>>();
-	thresholds: LoopThresholds = { ...PRESET_THRESHOLDS.balanced };
-	enabled = true;
 
 	getHistory(): readonly RecordedToolCall[] {
 		return this.history;
@@ -393,7 +348,7 @@ class ToolCallLoopDetector {
 			readThrashCount = Math.max(sigRepeats, medianLineHits);
 		}
 
-		const cycleMatch = detectPeriodicSuffix([...this.history, pendingCall], this.thresholds.maxCyclePeriod);
+		const cycleMatch = detectPeriodicSuffix([...this.history, pendingCall], MAX_CYCLE_PERIOD);
 		const errorStagnationCount = detectErrorStagnation(this.history, toolName);
 
 		let kind: LoopKind = cycleMatch.period > 1 ? "cycle" : "single";
@@ -416,7 +371,7 @@ class ToolCallLoopDetector {
 		this.history.push(pendingCall);
 		if (this.history.length > this.maxHistory) this.history.shift();
 
-		const result: LoopCheckResult = { severity: classifyLoopSeverity(repeatCount, this.thresholds), kind, repeatCount, period, cycleTools, toolName };
+		const result: LoopCheckResult = { severity: classifyLoopSeverity(repeatCount), kind, repeatCount, period, cycleTools, toolName };
 		if (result.severity !== "none") result.guidance = buildLoopAnalysisReport(result, this.history);
 		return result;
 	}
@@ -587,32 +542,14 @@ function extractTextFromContent(content: unknown): string {
 
 // --- Extension -------------------------------------------------------------------
 
-const PRESET_ENTRY_TYPE = "loop-guard-preset";
-
-function isPresetEntry(entry: SessionEntry): entry is SessionEntry & { data: { preset: Preset } } {
-	if (entry.type !== "custom" || entry.customType !== PRESET_ENTRY_TYPE) return false;
-	const preset = (entry as { data?: { preset?: unknown } }).data?.preset;
-	return typeof preset === "string" && (PRESETS as readonly string[]).includes(preset);
-}
-
 export default function (pi: ExtensionAPI) {
 	const detector = new ToolCallLoopDetector();
 	const pendingChecks = new Map<string, LoopCheckResult>();
-	let preset: Preset = "balanced";
 	let pendingChantWarning: PendingChantWarning | null = null;
 	let inspectedMessages = new WeakSet<object>();
 
 	const notify = (ctx: ExtensionContext, message: string, type: "info" | "warning" | "error" = "warning") => {
 		if (ctx.hasUI) ctx.ui.notify(message, type);
-	};
-
-	const applyPreset = (next: Preset) => {
-		preset = next;
-		detector.enabled = next !== "off";
-		if (next !== "off") detector.thresholds = { ...PRESET_THRESHOLDS[next] };
-		detector.reset();
-		pendingChecks.clear();
-		pendingChantWarning = null;
 	};
 
 	const resetState = () => {
@@ -624,7 +561,7 @@ export default function (pi: ExtensionAPI) {
 
 	// turn_end and agent_end both carry the message; the WeakSet keeps it to one check.
 	const inspectAssistantMessage = (message: unknown, ctx: ExtensionContext): void => {
-		if (!detector.enabled || !message || typeof message !== "object") return;
+		if (!message || typeof message !== "object") return;
 		if (inspectedMessages.has(message)) return;
 		inspectedMessages.add(message);
 
@@ -648,9 +585,7 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 
-	pi.on("session_start", (_event, ctx) => {
-		const latest = ctx.sessionManager.getBranch().toReversed().find(isPresetEntry);
-		applyPreset(latest?.data.preset ?? "balanced");
+	pi.on("session_start", () => {
 		resetState();
 	});
 
@@ -664,7 +599,6 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_start", () => {
-		if (!detector.enabled) return;
 		detector.resetReadOnlyWindow();
 		inspectedMessages = new WeakSet<object>();
 	});
@@ -678,7 +612,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("context", (event) => {
-		if (!detector.enabled || !pendingChantWarning) return undefined;
+		if (!pendingChantWarning) return undefined;
 		const pending = pendingChantWarning;
 		pendingChantWarning = null;
 		if (!matchesPendingChantTrigger(findLastAssistantMessage(event.messages), pending)) return undefined;
@@ -688,8 +622,6 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (!detector.enabled) return undefined;
-
 		const check = detector.checkAndRecordCall(event.toolName, event.input, event.toolCallId, ctx.cwd);
 		pendingChecks.set(event.toolCallId, check);
 
@@ -722,8 +654,6 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_result", (event, ctx) => {
 		const check = pendingChecks.get(event.toolCallId);
 		pendingChecks.delete(event.toolCallId);
-		if (!detector.enabled) return undefined;
-
 		detector.recordResult(extractTextFromContent(event.content), Boolean(event.isError), event.toolCallId);
 
 		if (!check || check.severity === "none" || check.severity === "blocked") return undefined;
@@ -733,40 +663,5 @@ export default function (pi: ExtensionAPI) {
 		}
 		const report = buildLoopAnalysisReport(check, detector.getHistory());
 		return { content: [...event.content, { type: "text", text: `\n\n${report}` }] };
-	});
-
-	const report = (ctx: ExtensionContext, text: string) => {
-		if (ctx.hasUI) ctx.ui.notify(text, "info");
-		else process.stderr.write(`${text}\n`);
-	};
-
-	pi.registerCommand("loop-guard", {
-		description: "Show the loop-guard preset and the recent tool-call window",
-		handler: async (_args, ctx) => {
-			report(ctx, formatStatus(preset, detector.thresholds, detector.getHistory()));
-		},
-	});
-
-	pi.registerCommand("loop-guard-preset", {
-		description: "Set the loop-guard sensitivity: balanced (3/4/6/8x), strict (2/3/4/5x), relaxed (4/6/8/12x), or off",
-		getArgumentCompletions: (prefix) => {
-			const items = PRESETS.filter((p) => p.startsWith(prefix.trim())).map((p) => ({ value: p, label: p }));
-			return items.length > 0 ? items : null;
-		},
-		handler: async (args, ctx) => {
-			let next = args.trim().toLowerCase();
-			if (!next && ctx.hasUI) {
-				const choice = await ctx.ui.select(`Loop-guard sensitivity (current: ${preset})`, [...PRESETS]);
-				if (!choice) return;
-				next = choice;
-			}
-			if (!(PRESETS as readonly string[]).includes(next)) {
-				report(ctx, `loop-guard: unknown preset "${next}". Use one of: ${PRESETS.join(", ")}.`);
-				return;
-			}
-			applyPreset(next as Preset);
-			pi.appendEntry(PRESET_ENTRY_TYPE, { preset: next });
-			report(ctx, `loop-guard: preset ${next}.`);
-		},
 	});
 }

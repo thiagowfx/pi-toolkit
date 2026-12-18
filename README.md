@@ -155,13 +155,10 @@ Loop & Chant Guard module of chenglong-liu/pi-toolkit.
   small argument changes.
 - **Chant loops:** a 50-char piece of assistant text or thinking repeats 10+
   times. The next model call gets a warning message.
-- Tiers by repeat count: warning and elevated append a loop report to the
-  tool result, critical also notifies, blocked blocks the call. With a UI, a
-  dialog can allow one more attempt.
-- `/loop-guard` shows the preset and the recent calls.
-  `/loop-guard-preset <balanced|strict|relaxed|off>` sets the thresholds:
-  balanced `3/4/6/8x`, strict `2/3/4/5x`, relaxed `4/6/8/12x`. The preset
-  is stored in the session.
+- Tiers by repeat count: 3x warning and 4x elevated append a loop report to
+  the tool result, 6x critical also notifies, 8x blocks the call. With a UI,
+  a dialog can allow one more attempt.
+- No commands, no settings.
 
 ### subagent
 
