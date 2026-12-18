@@ -17,6 +17,11 @@
  *
  * A minimal take on https://github.com/nicobailon/pi-subagents (MIT): one
  * background mode, no agent definitions, chains, or workflows.
+ * Children load the same package, so a child can open its own `pty_session`
+ * terminals. Those sessions live in the child process, are invisible to the
+ * parent session, and die when the child exits (session_shutdown handler,
+ * process exit hook, and the bridge's parent-death check).
+
  */
 
 import { spawn, type ChildProcess } from "node:child_process";
