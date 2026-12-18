@@ -3,8 +3,8 @@
  * in the style of Claude Code's status line: "Spelunking...", "Cogitating...".
  *
  * Uses ctx.ui.setWorkingMessage(), so the message survives loader recreations
- * between turns. Each verb gets its own random pastel color, in the Claude Code
- * style. Restores the default "Working..." when the agent settles.
+ * between turns. One random pastel color per session: the verb rotates, the
+ * color stays. Restores the default "Working..." when the agent settles.
  * No commands, no keys.
  */
 
@@ -79,6 +79,7 @@ function randomPastel() {
 export default function (pi: ExtensionAPI) {
 	let timer: ReturnType<typeof setInterval> | null = null;
 	let lastVerb: string | null = null;
+	let color: ReturnType<typeof randomPastel> | null = null;
 
 	function rotate(ctx: ExtensionContext) {
 		let verb: string;
@@ -86,7 +87,8 @@ export default function (pi: ExtensionAPI) {
 			verb = VERBS[Math.floor(Math.random() * VERBS.length)];
 		} while (verb === lastVerb);
 		lastVerb = verb;
-		ctx.ui.setWorkingMessage(ctx.ui.theme.style(`${verb}...`, { fg: randomPastel() }));
+		color ??= randomPastel();
+		ctx.ui.setWorkingMessage(ctx.ui.theme.style(`${verb}...`, { fg: color }));
 	}
 
 	function start(ctx: ExtensionContext) {
@@ -107,6 +109,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		if (!ctx.hasUI) return;
 		stop(ctx);
+		color = null; // New session, new color.
 	});
 
 	pi.on("agent_start", async (_event, ctx) => {
