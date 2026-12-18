@@ -17,6 +17,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `session-recap` | Markdown recap card on `/recap`; one-line widget recap on idle and resume | none (widget above the editor) |
 | `subagent` | Runs a task in a background `pi` process; the result comes back as a message | none (widget above the editor) |
 | `titlebar-spinner` | Braille spinner in the terminal title while the agent works | none (sets the title) |
+| `todo` | `todo` tool for the model, a live task panel above the editor, `/todos` | none (widget above the editor) |
 
 ### How the footer composes
 
@@ -134,6 +135,26 @@ Sends the current editor text after a delay instead of immediately.
 - Uses `pi.sendUserMessage()`: starts a turn when the agent is idle, queues
   as a follow-up when the agent is busy.
 - Timers do not survive `/reload` or a restart.
+
+### todo
+
+A task list for the model.
+
+- **Tool:** `todo` with `create` (one task, or a batch via `tasks[]`),
+  `update`, `list`, `get`, `delete`, `clear`. Status moves
+  pending → in_progress → completed, plus deleted. `blockedBy` dependencies
+  are checked for missing ids and cycles.
+- **Panel:** above the editor, `Todos (done/total)`. Completed tasks stay
+  for the turn that completed them. Past 12 rows it drops completed tasks
+  first; `Ctrl+O` shows every task.
+- **Command:** `/todos` prints the list grouped by status.
+- **State:** no disk writes. Each change appends a snapshot to the session;
+  session start, compaction, and `/tree` replay the last one.
+- Forked from
+  [juicesharp/rpiv-todo](https://github.com/juicesharp/rpiv-mono/tree/main/packages/rpiv-todo)
+  (MIT, see `extensions/todo/LICENSE`). Dropped: i18n, the config file, the
+  collapse shortcut, `owner`/`metadata` fields. Sessions written by rpiv-todo
+  still replay.
 
 ## Prompts
 

@@ -22,7 +22,8 @@
       "./extensions/session-id/index.ts",
       "./extensions/session-recap/index.ts",
       "./extensions/subagent/index.ts",
-      "./extensions/titlebar-spinner/index.ts"
+      "./extensions/titlebar-spinner/index.ts",
+      "./extensions/todo/index.ts"
     ],
     "prompts": [
       "./prompts/*.md"
