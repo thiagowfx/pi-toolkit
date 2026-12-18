@@ -15,7 +15,16 @@
  * the same, so sessions written by rpiv-todo still replay.
  */
 
-import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";import { matchesKey, Text, truncateToWidth, type TUI } from "@earendil-works/pi-tui";
+import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import {
+	matchesKey,
+	Text,
+	truncateToWidth,
+	type TUI,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 import { type Static, type TUnsafe, Type } from "typebox";
 
 const TOOL_NAME = "todo";
@@ -481,14 +490,14 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("todos", {
-		description: "Show the todo list (↑/↓/j/k move, enter cycle status, x delete, c clear all; plain printout outside the TUI)",
+		description: "Show the todo list (↑/↓/j/k move, enter cycle status, n new, x delete, c clear all; plain printout outside the TUI)",
 		handler: async (_args, ctx) => {
 			const visible = state.tasks.filter((t) => t.status !== "deleted");
-			if (visible.length === 0) {
-				ctx.ui.notify("No todos yet. Ask the agent to add some!", "info");
-				return;
-			}
 			if (ctx.mode !== "tui") {
+				if (visible.length === 0) {
+					ctx.ui.notify("No todos yet. Ask the agent to add some!", "info");
+					return;
+				}
 				const groups: Array<[string, Status, string]> = [
 					["In Progress", "in_progress", "◐"],
 					["Pending", "pending", "○"],
@@ -512,12 +521,36 @@ export default function (pi: ExtensionAPI) {
 			await ctx.ui.custom<void>((tui, theme, kb, close) => {
 				let cursor = 0;
 				let confirmingClear = false;
+				let creating = false;
+				let draft = "";
 				let error: string | undefined;
 				let cachedWidth: number | undefined;
 				let cachedLines: string[] | undefined;
+				// Mouse geometry, recorded on each render: local y of each task row and of the buttons line.
+				let rowY: number[] = [];
+				let buttonsY = -1;
+				let buttons: { x0: number; x1: number; action: "clear" | "close" }[] = [];
 				const invalidate = () => {
 					cachedWidth = undefined;
 					cachedLines = undefined;
+				};
+				const del = (id: number) => {
+					try {
+						mutate({ action: "delete", id });
+					} catch (e) {
+						error = e instanceof Error ? e.message : String(e);
+					}
+					const remaining = state.tasks.filter((t) => t.status !== "deleted");
+					if (cursor >= remaining.length) cursor = Math.max(0, remaining.length - 1);
+				};
+				const cycleStatus = (task: Task) => {
+					const next =
+						task.status === "pending" ? "in_progress" : task.status === "in_progress" ? "completed" : "pending";
+					try {
+						mutate({ action: "update", id: task.id, status: next });
+					} catch (e) {
+						error = e instanceof Error ? e.message : String(e);
+					}
 				};
 				return {
 					invalidate,
@@ -528,21 +561,43 @@ export default function (pi: ExtensionAPI) {
 						const done = tasks.filter((t) => t.status === "completed").length;
 						const lines = [fit(theme.fg("accent", ` Todos (${done}/${tasks.length})`)), ""];
 						if (tasks.length === 0) {
-							lines.push(fit(theme.fg("dim", "  All tasks cleared.")));
+							lines.push(fit(theme.fg("dim", "  No tasks. Press n to create one.")));
+							rowY = [];
 						} else {
+							rowY = tasks.map((_, i) => lines.length + i);
 							tasks.forEach((t, i) => {
 								const mark = i === cursor ? theme.fg("accent", "❯") : " ";
-								lines.push(fit(`${mark} ${panelLine(t, theme, true)}`));
+								const content = `${mark} ${panelLine(t, theme, true)}`;
+								const pad = Math.max(1, width - 2 - visibleWidth(content));
+								lines.push(fit(`${content}${" ".repeat(pad)}${theme.fg("dim", "✕")}`));
 							});
 						}
 						lines.push("");
-						if (confirmingClear) {
+						if (creating) {
+							lines.push(fit(theme.fg("accent", `❯ New todo: ${draft}█`)));
+						} else if (confirmingClear) {
 							lines.push(fit(theme.fg("warning", `Clear all ${tasks.length} tasks? (y/n)`)));
 						} else if (error) {
 							lines.push(fit(theme.fg("error", error)));
 						} else {
-							lines.push(fit(theme.fg("dim", "↑/↓/j/k move · enter advance · x delete · c clear all · q/esc close")));
+							lines.push(
+								fit(theme.fg("dim", "↑/↓/j/k move · enter advance · n new · x delete · c clear all · q/esc close")),
+							);
 						}
+						const clearLabel = "[ clear all ]";
+						const closeLabel = "[ close ]";
+						const prefix = "  ";
+						const gap = "  ";
+						buttons = [
+							{ x0: prefix.length, x1: prefix.length + clearLabel.length - 1, action: "clear" },
+							{
+								x0: prefix.length + clearLabel.length + gap.length,
+								x1: prefix.length + clearLabel.length + gap.length + closeLabel.length - 1,
+								action: "close",
+							},
+						];
+						buttonsY = lines.length;
+						lines.push(fit(`${prefix}${theme.fg("dim", clearLabel)}${gap}${theme.fg("dim", closeLabel)}`));
 						cachedWidth = width;
 						cachedLines = lines;
 						return lines;
@@ -566,8 +621,41 @@ export default function (pi: ExtensionAPI) {
 							tui.requestRender();
 							return;
 						}
+						if (creating) {
+							if (kb.matches(data, "tui.select.cancel") || matchesKey(data, "ctrl+c")) {
+								creating = false;
+								draft = "";
+							} else if (matchesKey(data, "backspace")) {
+								draft = [...draft].slice(0, -1).join("");
+							} else if (kb.matches(data, "tui.select.confirm")) {
+								const subject = draft.trim();
+								creating = false;
+								draft = "";
+								if (subject) {
+									try {
+										mutate({ action: "create", subject });
+										cursor = state.tasks.filter((t) => t.status !== "deleted").length - 1;
+									} catch (e) {
+										error = e instanceof Error ? e.message : String(e);
+									}
+								}
+							} else if ([...data].every((c) => c >= " " && c !== "\x7f")) {
+								draft += data;
+							}
+							// Other keys leave the draft untouched.
+							invalidate();
+							tui.requestRender();
+							return;
+						}
 						if (kb.matches(data, "tui.select.cancel") || matchesKey(data, "ctrl+c") || matchesKey(data, "q")) {
 							close();
+							return;
+						}
+						if (matchesKey(data, "n")) {
+							creating = true;
+							draft = "";
+							invalidate();
+							tui.requestRender();
 							return;
 						}
 						const tasks = state.tasks.filter((t) => t.status !== "deleted");
@@ -577,22 +665,9 @@ export default function (pi: ExtensionAPI) {
 						} else if (kb.matches(data, "tui.select.down") || matchesKey(data, "j")) {
 							cursor = (cursor + 1) % tasks.length;
 						} else if (kb.matches(data, "tui.select.confirm")) {
-							const task = tasks[cursor];
-							const next =
-								task.status === "pending" ? "in_progress" : task.status === "in_progress" ? "completed" : "pending";
-							try {
-								mutate({ action: "update", id: task.id, status: next });
-							} catch (e) {
-								error = e instanceof Error ? e.message : String(e);
-							}
+							cycleStatus(tasks[cursor]);
 						} else if (matchesKey(data, "x")) {
-							try {
-								mutate({ action: "delete", id: tasks[cursor].id });
-							} catch (e) {
-								error = e instanceof Error ? e.message : String(e);
-							}
-							const remaining = state.tasks.filter((t) => t.status !== "deleted");
-							if (cursor >= remaining.length) cursor = Math.max(0, remaining.length - 1);
+							del(tasks[cursor].id);
 						} else if (matchesKey(data, "c")) {
 							confirmingClear = true;
 						} else {
@@ -600,6 +675,37 @@ export default function (pi: ExtensionAPI) {
 						}
 						invalidate();
 						tui.requestRender();
+					},
+					handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+						if (event.type !== "click" || event.button !== "left") return undefined;
+						// Like unmatched keys: clicks do not dismiss the confirmation or the input.
+						if (confirmingClear || creating) return { handled: true };
+						const tasks = state.tasks.filter((t) => t.status !== "deleted");
+						const row = rowY.indexOf(event.y);
+						if (row !== -1 && tasks[row]) {
+							error = undefined;
+							if (event.x >= event.width - 2) del(tasks[row].id);
+							else if (event.clickCount === 2) cycleStatus(tasks[row]);
+							else cursor = row;
+							invalidate();
+							tui.requestRender();
+							return { handled: true };
+						}
+						if (event.y === buttonsY) {
+							const hit = buttons.find((b) => event.x >= b.x0 && event.x <= b.x1);
+							if (hit?.action === "close") {
+								close();
+								return { handled: true };
+							}
+							if (hit?.action === "clear" && tasks.length > 0) {
+								error = undefined;
+								confirmingClear = true;
+								invalidate();
+								tui.requestRender();
+								return { handled: true };
+							}
+						}
+						return undefined;
 					},
 				};
 			});
