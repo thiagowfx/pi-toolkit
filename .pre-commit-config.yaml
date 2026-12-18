@@ -82,4 +82,10 @@ repos:
         pass_filenames: false
         language: system
         files: ^.pre-commit-config.yaml$
+      - id: typecheck-extensions
+        name: Typecheck extensions (tsc --strict)
+        entry: scripts/typecheck-extensions.sh
+        pass_filenames: false
+        language: system
+        files: ^extensions/.*\.ts$
 # keep-sorted end
