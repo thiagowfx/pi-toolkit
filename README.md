@@ -12,6 +12,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `awake-guard` | Keeps the Mac awake (caffeinate) while the agent runs a turn | none |
 
 | `double-paste` | Second paste expands collapsed `[paste #N]` markers inline | `paste again to expand` hint |
+| `dream` | Weekly: starts the `dream` skill headless in the background to consolidate an Obsidian agent journal | `dreaming` while a run is active |
 | `persistent-pty` | `pty_session` tool: stateful interactive PTY sessions (shell/REPL/SSH) that survive across turns | `PTY: N active` |
 
 | `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
@@ -149,6 +150,33 @@ the main session.
 - A minimal take on
   [nicobailon/pi-subagents](https://github.com/nicobailon/pi-subagents):
   one background mode, no agent definitions, chains, or workflows.
+
+### dream
+
+Schedules the `dream` skill from
+[thiagowfx/skills](https://github.com/thiagowfx/skills): a weekly
+consolidation pass over an Obsidian agent journal.
+
+- **Config:** `~/.pi/agent/dream/config.json`, e.g.
+  `{"vault": "~/Documents/Notes", "agentsDir": "98 agents"}`. Without it
+  the extension does nothing. An optional `"model": "provider/id"` pins the
+  model; without it, runs use the model and thinking level of the session
+  that starts them.
+- **When:** checked on session start in interactive sessions. Due Friday to
+  Sunday when no dream ran since the most recent Friday, or any day when the
+  last dream is more than 9 days old. The newest
+  `<agentsDir>/reports/<YYYY-MM>/<YYYY-MM-DD HHMM> - dream.md` marks the last
+  run. With no report yet, nothing starts on its own.
+- **Run:** groups the session notes changed since the last dream by their
+  `topic:`, packs them into batches, and starts a detached runner under
+  `caffeinate -i`. The runner runs `pi -p "/skill:dream batch ..."` per batch,
+  then `pi -p "/skill:dream consolidate ..."`, which writes the report. It
+  outlives the session that started it.
+- **State:** plan, batch lists, logs, and a lock under
+  `~/.pi/agent/dream/runs/<run-id>/`. A failed run writes no report; the next
+  automatic try waits 12 hours.
+- **Commands:** `/dream` (status), `/dream plan` (batches, no run),
+  `/dream run` (start now, also the first run).
 
 ### scheduled-send
 
