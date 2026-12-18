@@ -23,8 +23,10 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import {
 	Markdown,
+	oklchColor,
 	truncateToWidth,
 	visibleWidth,
+	type Color,
 	type Component,
 	type TUI,
 } from "@earendil-works/pi-tui";
@@ -42,6 +44,15 @@ const MAX_WIDGET_LINES = 8;
 
 const ICON = "※ ";
 const LABEL = `${ICON}btw: `;
+// The aside gets its own hue so the widget reads at a glance: orange, which
+// no theme token uses. Dark/light variants keep the contrast on both
+// appearances.
+const BTW_COLOR_DARK = oklchColor(0.78, 0.14, 60);
+const BTW_COLOR_LIGHT = oklchColor(0.55, 0.16, 60);
+
+function btwColor(theme: Theme): Color {
+	return theme.appearance === "light" ? BTW_COLOR_LIGHT : BTW_COLOR_DARK;
+}
 const LOADING_FRAMES = ["⡿", "⣟", "⣯", "⣷", "⣾", "⣽", "⣻", "⢿"] as const;
 const LOADING_INTERVAL_MS = 70;
 
@@ -195,7 +206,8 @@ class LoadingLine implements Component {
 
 	render(width: number): string[] {
 		const frame = LOADING_FRAMES[this.frameIndex % LOADING_FRAMES.length] ?? LOADING_FRAMES[0];
-		return [truncateToWidth(this.theme.fg("dim", `${LABEL}${frame} asking…`), width)];
+		const line = `${this.theme.style(LABEL, { fg: btwColor(this.theme) })}${this.theme.fg("dim", `${frame} asking…`)}`;
+		return [truncateToWidth(line, width)];
 	}
 }
 
@@ -244,7 +256,8 @@ class AnswerLines implements Component {
 			lines = lines.slice(0, MAX_WIDGET_LINES);
 			truncated = true;
 		}
-		const label = `${this.theme.fg("accent", ICON)}${this.theme.fg("accent", this.theme.bold("btw:"))} `;
+		const color = btwColor(this.theme);
+		const label = `${this.theme.style(ICON, { fg: color })}${this.theme.style("btw:", { fg: color, bold: true })} `;
 		const rendered = lines.map((line, index) => {
 			const prefix = index === 0 ? label : indent;
 			return truncateToWidth(`${prefix}${line}`, width);
