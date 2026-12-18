@@ -24,6 +24,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `subagent` | Runs a task in a background `pi` process; the result comes back as a message | none (widget above the editor) |
 | `titlebar-spinner` | Braille spinner in the terminal title while the agent works | none (sets the title) |
 | `todo` | `todo` tool for the model, a live task panel above the editor, `/todos` | none (widget above the editor) |
+| `working-verbs` | Rotates a whimsical gerund in the working loader ("Spelunking...") while the agent runs | none (working loader) |
 
 ### How the footer composes
 
