@@ -83,6 +83,8 @@ dialog of 1-4 questions with 2-4 options each.
   (terminal 100 columns or wider) or under them.
 - Answering the last open question submits. Parallel calls queue up, one
   dialog at a time.
+- Rings the terminal bell when a dialog opens, so a background tab gets
+  your attention.
 - RPC hosts get plain select/input dialogs. Print and JSON runs (for example
   subagents) do not see the tool.
 - About 500 lines; the rpiv package is about 6,600. Dropped: notes, the
