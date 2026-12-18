@@ -21,10 +21,10 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `scheduled-send` | `Alt+Shift+Enter` sends the editor text after a delay | none |
 | `session-id` | Current session ID, copyable for `pi --session <id>` | `sid:<uuid>` |
 | `session-recap` | Markdown recap card on `/recap`; one-line widget recap on idle and resume | none (widget above the editor) |
+| `spinner-verbs` | Rotates a whimsical gerund in the working loader ("Spelunking...") while the agent runs | none (working loader) |
 | `subagent` | Runs a task in a background `pi` process; the result comes back as a message | none (widget above the editor) |
 | `titlebar-spinner` | Braille spinner in the terminal title while the agent works | none (sets the title) |
 | `todo` | `todo` tool for the model, a live task panel above the editor, `/todos` | none (widget above the editor) |
-| `working-verbs` | Rotates a whimsical gerund in the working loader ("Spelunking...") while the agent runs | none (working loader) |
 
 ### How the footer composes
 
