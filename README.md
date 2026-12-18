@@ -218,13 +218,18 @@ consolidation pass over an Obsidian agent journal.
   then `pi -p "/skill:dream consolidate ..."`, which writes the report. It
   outlives the session that started it: it drops that session's sandbox
   proxy, temp CA file, and sandbox opt-out, so its pi processes start their own.
-- **State:** plan, batch lists, logs, and a lock under
+- **State:** plan, batch lists, logs, the pi session of each step
+  (`sessions/`, open one with `pi --session <path>`), and a lock under
   `~/.pi/agent/dream/runs/<run-id>/`. A failed run writes no report; the next
   automatic try waits 12 hours.
 - **Commands:** `/dream` (status), `/dream-plan` (batches, no run),
   `/dream-run` (start now, also the first run).
 - **Shell:** `just dream`, `just dream-plan`, and `just dream-run [provider/id]`
   run the same commands headless (`pi -p --no-session`), with no model call.
+- **Watch a run:** `just dream-log [run-id] [--once]` follows a run live: each
+  step with its notes and topics, every tool call and edit, model errors, a
+  heartbeat while the model works, and per-step turns and cost. It exits when
+  the run ends (exit 1 with no report) or the runner dies.
 
 ### scheduled-send
 

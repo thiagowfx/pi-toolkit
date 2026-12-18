@@ -19,17 +19,7 @@ dream-plan:
 dream-run model="":
     @pi -p --no-session {{ if model != "" { "--model " + quote(model) } else { "" } }} /dream-run
 
-# Follow the status log of the newest dream run (Ctrl+C to stop)
+# Follow a dream run live (newest by default): steps, tool calls, edits, errors, cost. --once prints and exits
 [group('dream')]
-dream-log:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    runs="$HOME/.pi/agent/dream/runs"
-    # Run ids are YYYY-MM-DD-HHMM, so name order is time order.
-    run=$(find "$runs" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort | tail -1 || true)
-    if [[ -z "$run" ]]; then
-        echo "no dream runs under $runs" >&2
-        exit 1
-    fi
-    echo "$run" >&2
-    tail -n +1 -f "$run/status.log"
+dream-log *args:
+    @node extensions/dream/log.ts {{ args }}

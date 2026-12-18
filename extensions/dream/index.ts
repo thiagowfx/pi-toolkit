@@ -89,17 +89,17 @@ opts=""
 [ -n "\${PI_DREAM_MODEL:-}" ] && opts="--model $PI_DREAM_MODEL"
 [ -n "\${PI_DREAM_THINKING:-}" ] && opts="$opts --thinking $PI_DREAM_THINKING"
 run_id=$(basename "$run_dir")
-mkdir -p "$run_dir/logs"
+mkdir -p "$run_dir/logs" "$run_dir/sessions"
 log() { printf '%s %s\\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$run_dir/status.log"; }
 log "start"
 for batch in "$run_dir"/batches/*.txt; do
   id=$(basename "$batch" .txt)
   log "batch $id start"
-  "$pi" -p $opts --name "dream $run_id batch $id" "/skill:dream batch $run_dir $id" > "$run_dir/logs/$id.log" 2>&1
+  "$pi" -p $opts --session-dir "$run_dir/sessions" --name "dream $run_id batch $id" "/skill:dream batch $run_dir $id" > "$run_dir/logs/$id.log" 2>&1
   log "batch $id exit $?"
 done
 log "consolidate start"
-"$pi" -p $opts --name "dream $run_id consolidate" "/skill:dream consolidate $run_dir" > "$run_dir/logs/consolidate.log" 2>&1
+"$pi" -p $opts --session-dir "$run_dir/sessions" --name "dream $run_id consolidate" "/skill:dream consolidate $run_dir" > "$run_dir/logs/consolidate.log" 2>&1
 log "consolidate exit $?"
 log "end"
 `;
