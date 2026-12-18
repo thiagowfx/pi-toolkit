@@ -3,7 +3,7 @@
  *
  *   /goal <condition>   set the goal (replaces any active one) and start working on it
  *   /goal               show the status of the goal
- *   /goal clear         remove the goal (aliases: stop, off, reset, none, cancel)
+ *   /goal-clear         remove the goal
  *
  * Modeled on Claude Code's /goal: https://code.claude.com/docs/en/goal
  *
@@ -48,7 +48,8 @@ const KICKOFF_START_TIMEOUT_MS = 30_000;
 // keeps the current state.
 const MAX_CONVERSATION_CHARS = 60_000;
 const CONVERSATION_HEAD_CHARS = 4_000;
-const CLEAR_ALIASES = new Set(["clear", "stop", "off", "reset", "none", "cancel"]);
+// One-word conditions that mean "clear" by habit; /goal-clear is the command.
+const CLEAR_WORDS = new Set(["clear", "stop", "off", "reset", "none", "cancel"]);
 
 const EVALUATOR_PROMPT = `You judge whether an AI coding agent has met a goal.
 You get the goal condition and the conversation so far.
@@ -237,7 +238,7 @@ async function evaluateOnce(
 
 // Tries the cheapest model, then the next-cheapest once. A failure covers a
 // provider error, a timeout, and an unreadable verdict. Each attempt gets its
-// own timeout; a local abort (/goal clear, session switch) stops both.
+// own timeout; a local abort (/goal-clear, session switch) stops both.
 async function evaluate(
 	pi: ExtensionAPI,
 	ctx: ExtensionContext,
@@ -328,7 +329,7 @@ export default function (pi: ExtensionAPI) {
 		if (!state.goal) return;
 		state.goal.paused = true;
 		updateStatus(ctx);
-		notify(ctx, `goal paused: ${why}. Send a message to resume, or /goal clear.`, "warning");
+		notify(ctx, `goal paused: ${why}. Send a message to resume, or /goal-clear.`, "warning");
 	};
 
 	const setGoal = async (condition: string, ctx: ExtensionCommandContext): Promise<void> => {
@@ -383,22 +384,15 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("goal", {
-		description: "Keep working until a condition holds: /goal <condition>, /goal (status), /goal clear",
+		description: "Keep working until a condition holds: /goal <condition>, /goal (status)",
 		handler: async (args, ctx) => {
 			const condition = args.trim();
 			if (!condition) {
 				notify(ctx, describeStatus(), "info");
 				return;
 			}
-			if (CLEAR_ALIASES.has(condition.toLowerCase())) {
-				const goal = state.goal;
-				if (!goal) {
-					notify(ctx, "No goal set", "info");
-					return;
-				}
-				dropGoal(ctx);
-				pi.appendEntry<PersistedState>(STATE_ENTRY_TYPE, { version: 1, condition: null });
-				notify(ctx, `Goal cleared: ${goal.condition}`, "info");
+			if (CLEAR_WORDS.has(condition.toLowerCase())) {
+				notify(ctx, "goal: to remove the goal, use /goal-clear", "warning");
 				return;
 			}
 			if (condition.length > MAX_CONDITION_CHARS) {
@@ -406,6 +400,20 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			await setGoal(condition, ctx);
+		},
+	});
+
+	pi.registerCommand("goal-clear", {
+		description: "Remove the active goal",
+		handler: async (_args, ctx) => {
+			const goal = state.goal;
+			if (!goal) {
+				notify(ctx, "No goal set", "info");
+				return;
+			}
+			dropGoal(ctx);
+			pi.appendEntry<PersistedState>(STATE_ENTRY_TYPE, { version: 1, condition: null });
+			notify(ctx, `Goal cleared: ${goal.condition}`, "info");
 		},
 	});
 
@@ -453,7 +461,7 @@ export default function (pi: ExtensionAPI) {
 			if (state.abortController === controller) state.abortController = undefined;
 		}
 
-		// /goal clear, a new goal, or a session switch landed during the request.
+		// /goal-clear, a new goal, or a session switch landed during the request.
 		if (!state.sessionActive || state.goal !== goal || controller.signal.aborted) return;
 
 		if ("error" in result) {
@@ -520,7 +528,7 @@ export default function (pi: ExtensionAPI) {
 		state.goal = { condition, startedAt: Date.now(), evaluations: 0, idleRuns: 0, paused: false };
 		startStatusTimer(ctx);
 		updateStatus(ctx);
-		notify(ctx, `goal restored: ${condition}. Send a message to continue, or /goal clear.`, "info");
+		notify(ctx, `goal restored: ${condition}. Send a message to continue, or /goal-clear.`, "info");
 	});
 
 	pi.on("session_shutdown", (_event, ctx) => {

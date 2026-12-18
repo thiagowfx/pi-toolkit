@@ -123,7 +123,7 @@ Keeps the agent working until a condition holds, like Claude Code's
 
 - `/goal <condition>` sets the goal (replacing any active one) and starts a
   run with the condition as the directive. `/goal` shows the status;
-  `/goal clear` removes it (`stop`, `off`, `reset`, `none`, `cancel` work too).
+  `/goal-clear` removes it.
 - Each time the agent is about to stop (`agent_before_settle`), the cheapest
   available model judges the condition against the conversation: **not met**
   puts the reason in the transcript and the agent continues; **met** or
