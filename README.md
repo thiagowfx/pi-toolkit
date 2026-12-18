@@ -8,7 +8,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | --- | --- | --- |
 | `alias` | `/clear` for `/new`, `/rename` for `/name` (shows current name with no argument) | none |
 | `ask-user-question` | `ask_user_question` tool: the model asks 1-4 multiple-choice questions in one dialog | none |
-| `btw` | `/btw <question>` asks a side question; the answer shows in a scrollable overlay and never enters the conversation | none (overlay) |
+| `btw` | `/btw <question>` asks a side question; the answer shows in a widget above the editor and never enters the conversation | none (widget above the editor) |
 | `double-paste` | Second paste expands collapsed `[paste #N]` markers inline | `paste again to expand` hint |
 | `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
 | `powerline-status` | Powerline footer: model, thinking level, cwd, git branch, context, cache, cost | replaces the footer |
@@ -96,9 +96,10 @@ dialog of 1-4 questions with 2-4 options each.
 Asks a side question without touching the conversation.
 
 - `/btw <question>` sends the question and the session context (read-only) to
-  the cheapest available model and shows the answer in a scrollable overlay
-  (`Esc`/`q` closes, `↑`/`↓`/`j`/`k`/PgUp/PgDn/`g`/`G` scroll).
-- `/btw` with no argument re-opens the last answer.
+  the cheapest available model and shows the answer as markdown lines in a
+  widget above the editor (capped at 8 lines, then an ellipsis).
+- `/btw` with no argument shows the last answer again.
+- The answer widget clears when you send a message.
 - The question and the answer never enter the transcript, the session, or the
   LLM context, and the request uses a fresh session ID with no cache
   retention, so asides never touch the conversation's continuation state.
