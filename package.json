@@ -13,6 +13,7 @@
   "pi": {
     "extensions": [
       "./extensions/alias/index.ts",
+      "./extensions/ask-user-question/index.ts",
       "./extensions/double-paste/index.ts",
       "./extensions/pi-version/index.ts",
       "./extensions/powerline-status/index.ts",
