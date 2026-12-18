@@ -14,6 +14,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `scheduled-send` | `Alt+Shift+Enter` sends the editor text after a delay | none |
 | `session-id` | Current session ID, copyable for `pi --session <id>` | `sid:<uuid>` |
 | `session-recap` | Markdown recap card on `/recap`; one-line widget recap on idle and resume | none (widget above the editor) |
+| `subagent` | Runs a task in a background `pi` process; the result comes back as a message | `⧗ N subagents` |
 | `titlebar-spinner` | Braille spinner in the terminal title while the agent works | none (sets the title) |
 
 ### How the footer composes
@@ -27,6 +28,7 @@ flowchart LR
     prompt-stash -- setStatus --> PS
     pi-version -- setStatus --> PS
     double-paste -- setStatus --> PS
+    subagent -- setStatus --> PS
     PS[powerline-status<br>setFooter] --> footer[Terminal footer]
 ```
 
@@ -61,6 +63,28 @@ Recaps the session in two forms.
   input-heavy, so input price decides; ties prefer non-Google models, then
   output price); each request gets a fresh session ID and no cache retention,
   so recaps never touch the conversation's continuation state.
+
+### subagent
+
+Runs a task in a background `pi` child process, so you can keep working in
+the main session.
+
+- **Ask:** "do foo in a subagent". The model calls the `subagent` tool, which
+  returns at once.
+- **Command:** `/subagent <task>` starts one directly, without a model turn.
+- **Result:** when the child finishes, its final answer arrives as a message
+  and starts a turn (or queues as a follow-up while the agent is busy).
+- **Manage:** `/subagents` lists runs; pick a running one to stop it.
+- **Transcript:** each child saves its session, named `subagent: <task>`.
+  Open it with `pi --session <id>` (the id is in the result message).
+- The child uses the current model and thinking level, unless the tool call
+  names a `model`. Child usage counts toward the session cost.
+- The child cannot see the conversation; the task must be self-contained.
+- Children stop when the session shuts down (quit, `/new`, `/resume`,
+  `/reload`). At most 8 run at once. Children cannot spawn subagents.
+- A minimal take on
+  [nicobailon/pi-subagents](https://github.com/nicobailon/pi-subagents):
+  one background mode, no agent definitions, chains, or workflows.
 
 ### scheduled-send
 
