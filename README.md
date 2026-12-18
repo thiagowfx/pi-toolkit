@@ -10,6 +10,8 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `ask-user-question` | `ask_user_question` tool: the model asks 1-4 multiple-choice questions in one dialog | none |
 | `btw` | `/btw <question>` asks a side question; the answer shows in a widget above the editor and never enters the conversation | none (widget above the editor) |
 | `double-paste` | Second paste expands collapsed `[paste #N]` markers inline | `paste again to expand` hint |
+| `persistent-pty` | `pty_session` tool: stateful interactive PTY sessions (shell/REPL/SSH) that survive across turns | `PTY: N active` |
+
 | `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
 | `powerline-status` | Powerline footer: model, thinking level, cwd, git branch, context, cache, cost | replaces the footer |
 | `prompt-stash` | `Ctrl+S` stashes editor text; `Ctrl+Shift+S` pops; `/stash` lists | `[⎇ N stashed]` |

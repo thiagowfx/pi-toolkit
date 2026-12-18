@@ -16,6 +16,7 @@
       "./extensions/ask-user-question/index.ts",
       "./extensions/btw/index.ts",
       "./extensions/double-paste/index.ts",
+      "./extensions/persistent-pty/index.ts",
       "./extensions/pi-version/index.ts",
       "./extensions/powerline-status/index.ts",
       "./extensions/prompt-stash/index.ts",
