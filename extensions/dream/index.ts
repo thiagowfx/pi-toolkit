@@ -10,14 +10,14 @@
  * - Due: Friday to Sunday when no dream ran since the most recent Friday, or any day when
  *   the last dream is more than MAX_GAP_DAYS old.
  * - The newest `<agents>/reports/<YYYY-MM>/<YYYY-MM-DD HHMM> - dream.md` marks the last run.
- *   With no report yet nothing starts automatically; `/dream run` starts the first one.
+ *   With no report yet nothing starts automatically; `/dream-run` starts the first one.
  * - Config: `~/.pi/agent/dream/config.json`, e.g. `{"vault": "~/Documents/Notes",
  *   "agentsDir": "98 agents", "model": "provider/id"}`. Without it the extension stays
  *   inactive. Without `model`, runs use the model and thinking level of the session that
  *   starts them.
  * - Run state (plan, batches, logs, lock) lives under `~/.pi/agent/dream/`, not in the vault.
  *
- * Commands: `/dream` (status), `/dream plan` (batches, no run), `/dream run` (start now).
+ * Commands: `/dream` (status), `/dream-plan` (batches, no run), `/dream-run` (start now).
  */
 
 import { spawn } from "node:child_process";
@@ -218,7 +218,7 @@ function mostRecentFriday(d: Date): Date {
 }
 
 function gate(now: Date, last: Date | undefined): Gate {
-	if (!last) return { due: false, reason: "no dream yet; start the first one with /dream run" };
+	if (!last) return { due: false, reason: "no dream yet; start the first one with /dream-run" };
 	const gapDays = Math.floor((now.getTime() - last.getTime()) / DAY_MS);
 	if (gapDays > MAX_GAP_DAYS) return { due: true, reason: `last dream ${gapDays} days ago` };
 	const friday = mostRecentFriday(now);
@@ -412,24 +412,31 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("agent_settled", async (_event, ctx) => updateStatus(ctx));
 
-	pi.registerCommand("dream", {
-		description: "Weekly vault consolidation: /dream (status), /dream plan (batches, no run), /dream run (start now)",
-		handler: async (args, ctx) => {
+	const withConfig =
+		(run: (cfg: Config, now: Date, ctx: ExtensionContext) => string) =>
+		async (_args: string, ctx: ExtensionContext) => {
 			const cfg = loadConfig();
-			if (!cfg) {
-				ctx.ui.notify(`dream is inactive: create ${CONFIG_FILE} with {"vault": "<path>"}`, "warning");
-				return;
-			}
-			const now = new Date();
-			const sub = args.trim();
-			if (sub === "run") ctx.ui.notify(startRun(cfg, now, modelFor(cfg, ctx)), "info");
-			else if (sub === "plan") {
-				const plan = makePlan(cfg, now);
-				const rows = plan.batches.map((b) => `${b.id}: ${plural(b.notes.length, "note")} · ${b.topics.join(", ")}`);
-				ctx.ui.notify([summarize(plan), ...rows].join("\n"), "info");
-			} else if (!sub) ctx.ui.notify(status(cfg, now), "info");
-			else ctx.ui.notify(`unknown argument "${sub}"; use /dream, /dream plan, or /dream run`, "warning");
+			if (cfg) ctx.ui.notify(run(cfg, new Date(), ctx), "info");
+			else ctx.ui.notify(`dream is inactive: create ${CONFIG_FILE} with {"vault": "<path>"}`, "warning");
 			updateStatus(ctx);
-		},
+		};
+
+	pi.registerCommand("dream", {
+		description: "Weekly vault consolidation: show status (last dream, window, due or not)",
+		handler: withConfig((cfg, now) => status(cfg, now)),
+	});
+
+	pi.registerCommand("dream-plan", {
+		description: "Show the batches the next dream would run, without starting it",
+		handler: withConfig((cfg, now) => {
+			const plan = makePlan(cfg, now);
+			const rows = plan.batches.map((b) => `${b.id}: ${plural(b.notes.length, "note")} · ${b.topics.join(", ")}`);
+			return [summarize(plan), ...rows].join("\n");
+		}),
+	});
+
+	pi.registerCommand("dream-run", {
+		description: "Start a dream now in the background (also starts the first one)",
+		handler: withConfig((cfg, now, ctx) => startRun(cfg, now, modelFor(cfg, ctx))),
 	});
 }
