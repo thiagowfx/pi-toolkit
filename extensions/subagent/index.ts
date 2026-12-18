@@ -23,7 +23,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { getMarkdownTheme, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
+import { getMarkdownTheme, type ExtensionAPI, type ExtensionContext, type SessionEntry, type Theme } from "@earendil-works/pi-coding-agent";
 import {
 	Box,
 	Markdown,
@@ -39,6 +39,7 @@ import { Type } from "typebox";
 
 const CHILD_ENV = "PI_SUBAGENT_CHILD";
 const MESSAGE_TYPE = "subagent-result";
+const START_TYPE = "subagent-start";
 const WIDGET_KEY = "subagent";
 const MAX_WIDGET_ROWS = 6;
 const MAX_LOG_LINES = 500;
@@ -177,6 +178,9 @@ export default function (pi: ExtensionAPI) {
 	let mode: ExtensionContext["mode"] | undefined;
 	let active = false;
 	let closePeek: (() => void) | undefined;
+	let sessionManager: ExtensionContext["sessionManager"] | undefined;
+	// Entries before this index were in the session before it started here.
+	let labelCursor = 0;
 
 	const running = () => runs.filter((r) => r.status === "running");
 
@@ -514,10 +518,45 @@ export default function (pi: ExtensionAPI) {
 		timer.unref();
 	};
 
+	// Label subagent entries so /tree shows them by name ("▶ heron-1" at the
+	// start, "✓ heron-1" or "✗ heron-1" at the result), and its labeled-only
+	// filter lists them. Only entries added since session_start get a label.
+	const treeLabel = (entry: SessionEntry): string | undefined => {
+		if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolName === "subagent") {
+			const name = (entry.message.details as { name?: string } | undefined)?.name;
+			return name && !entry.message.isError ? `▶ ${name}` : undefined;
+		}
+		if (entry.type !== "custom_message") return undefined;
+		const details = entry.details as { name?: string; status?: Status } | undefined;
+		if (!details?.name) return undefined;
+		if (entry.customType === START_TYPE) return `▶ ${details.name}`;
+		if (entry.customType === MESSAGE_TYPE && details.status) return `${statusIcon(details.status)} ${details.name}`;
+		return undefined;
+	};
+
+	const labelTreeEntries = () => {
+		if (!active || !sessionManager) return;
+		const entries = sessionManager.getEntries();
+		for (const entry of entries.slice(labelCursor)) {
+			const label = treeLabel(entry);
+			if (label && !sessionManager.getLabel(entry.id)) pi.setLabel(entry.id, label);
+		}
+		labelCursor = entries.length;
+	};
+
+	// The entry is in the session after the message_end handlers return.
+	const labelSoon = () => {
+		setTimeout(labelTreeEntries, 0).unref();
+	};
+	pi.on("message_end", () => labelSoon());
+	pi.on("agent_settled", () => labelSoon());
+
 	pi.on("session_start", (_event, ctx) => {
 		active = true;
 		ui = ctx.ui;
 		mode = ctx.mode;
+		sessionManager = ctx.sessionManager;
+		labelCursor = ctx.sessionManager.getEntries().length;
 		widgetRegistered = false;
 		tui = undefined;
 		refreshWidget();
@@ -529,6 +568,7 @@ export default function (pi: ExtensionAPI) {
 		widgetRegistered = false;
 		tui = undefined;
 		active = false;
+		sessionManager = undefined;
 		for (const run of running()) stop(run);
 	});
 
@@ -589,7 +629,7 @@ export default function (pi: ExtensionAPI) {
 						text: `Started subagent ${run.name} in the background${run.model ? ` (${run.model})` : ""}. Its result arrives as a message when it finishes.`,
 					},
 				],
-				details: { id: run.id },
+				details: { id: run.id, name: run.name },
 			};
 		},
 	});
@@ -608,6 +648,17 @@ export default function (pi: ExtensionAPI) {
 			}
 			const run = start(task, ctx);
 			ctx.ui.notify(`Started subagent ${run.name}`, "info");
+			// Tell the model, and mark the start in /tree; the tool path gets both from its tool result.
+			pi.sendMessage(
+				{
+					customType: START_TYPE,
+					content: `The user started subagent ${run.name} in the background. Task: ${task}`,
+					display: false,
+					details: { id: run.id, name: run.name },
+				},
+				{ deliverAs: "followUp", triggerTurn: false },
+			);
+			labelSoon();
 		},
 	});
 
