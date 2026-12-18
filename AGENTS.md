@@ -47,6 +47,8 @@ it), and add the command to the README "Prompts" list. The `./prompts/*.md` glob
 - The bare `/name` does the main or read-only action, for example show the status.
 - Free-text arguments are fine (`/btw <question>`, `/schedule 5m: ...`). The rule is about
   fixed subcommand words.
+- `pi -p /name` runs a command headless, without a model call. `ctx.ui.notify` is a no-op
+  there, so a command that reports text prints it to stderr when `ctx.hasUI` is false.
 
 ## Extension conventions
 

@@ -421,8 +421,12 @@ export default function (pi: ExtensionAPI) {
 		(run: (cfg: Config, now: Date, ctx: ExtensionContext) => string) =>
 		async (_args: string, ctx: ExtensionContext) => {
 			const cfg = loadConfig();
-			if (cfg) ctx.ui.notify(run(cfg, new Date(), ctx), "info");
-			else ctx.ui.notify(`dream is inactive: create ${CONFIG_FILE} with {"vault": "<path>"}`, "warning");
+			const [text, level] = cfg
+				? [run(cfg, new Date(), ctx), "info" as const]
+				: [`dream is inactive: create ${CONFIG_FILE} with {"vault": "<path>"}`, "warning" as const];
+			// notify is a no-op in print mode (`pi -p /dream`, the Justfile recipes); pi routes stdout to stderr there.
+			if (ctx.hasUI) ctx.ui.notify(text, level);
+			else console.error(text);
 			updateStatus(ctx);
 		};
 
