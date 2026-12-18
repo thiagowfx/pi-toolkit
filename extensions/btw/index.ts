@@ -345,7 +345,7 @@ export default function (pi: ExtensionAPI) {
 		state.busy = true;
 		// Provider retries follow the session's retry settings instead of a
 		// hardcoded value, so btw answers behave like any other pi request.
-		const retry = ctx.getSettings().retry;
+		const retry = pi.getSettings().retry;
 		const maxRetries = retry?.enabled === false ? 0 : retry?.provider?.maxRetries;
 
 		const controller = new AbortController();

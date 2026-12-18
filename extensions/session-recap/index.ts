@@ -437,7 +437,7 @@ async function generateRecap(
 
 	// Provider retries follow the session's retry settings instead of a
 	// hardcoded value, so recaps behave like any other pi request.
-	const retry = ctx.getSettings().retry;
+	const retry = pi.getSettings().retry;
 	const maxRetries = retry?.enabled === false ? 0 : retry?.provider?.maxRetries;
 
 	const runId = state.runId;
