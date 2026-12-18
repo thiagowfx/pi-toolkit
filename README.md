@@ -14,7 +14,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `scheduled-send` | `Alt+Shift+Enter` sends the editor text after a delay | none |
 | `session-id` | Current session ID, copyable for `pi --session <id>` | `sid:<uuid>` |
 | `session-recap` | Markdown recap card on `/recap`; one-line widget recap on idle and resume | none (widget above the editor) |
-| `subagent` | Runs a task in a background `pi` process; the result comes back as a message | `⧗ #1 bash sleep 15 12s` per running child |
+| `subagent` | Runs a task in a background `pi` process; the result comes back as a message | none (widget above the editor) |
 | `titlebar-spinner` | Braille spinner in the terminal title while the agent works | none (sets the title) |
 
 ### How the footer composes
@@ -28,7 +28,6 @@ flowchart LR
     prompt-stash -- setStatus --> PS
     pi-version -- setStatus --> PS
     double-paste -- setStatus --> PS
-    subagent -- setStatus --> PS
     PS[powerline-status<br>setFooter] --> footer[Terminal footer]
 ```
 
@@ -74,9 +73,10 @@ the main session.
 - **Command:** `/subagent <task>` starts one directly, without a model turn.
 - **Result:** when the child finishes, its final answer arrives as a message
   and starts a turn (or queues as a follow-up while the agent is busy).
-- **Footer:** one segment per running child: id, current activity
-  (`starting`, `thinking`, or the tool with its command or file name), and
-  elapsed time. It updates every second.
+- **Widget:** a sticky list above the editor, like the todo list, while any
+  child runs. One row per child: id, current activity (`starting`,
+  `thinking`, or the tool with its command or file name), elapsed time, and
+  task. It updates every second and goes away when no child runs.
 - **Manage:** `/subagents` lists runs; pick a running one to stop it.
 - **Transcript:** each child saves its session, named `subagent: <task>`.
   Open it with `pi --session <id>` (the id is in the result message).
