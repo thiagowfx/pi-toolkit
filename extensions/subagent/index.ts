@@ -7,8 +7,10 @@
  *
  * - Tool `subagent`: the model calls it when you ask, e.g. "do foo in a subagent".
  * - Command `/subagent <task>`: start one directly, without a model turn.
- * - Command `/subagents`: list runs; pick a running one to stop it.
+ * - Command `/subagents`: list runs; pick one to peek at it.
  * - Widget above the editor: one row per running child with its activity.
+ *   Click a row (fullscreen TUI) to peek: a live overlay with the child's
+ *   tool calls, tool output tails, and replies; `s s` stops it.
  *
  * Each child saves its session, so `pi --session <id>` opens its transcript.
  * Children stop when this session shuts down (quit, /new, /resume, /reload).
@@ -22,13 +24,24 @@ import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { getMarkdownTheme, type ExtensionAPI, type ExtensionContext, type Theme } from "@earendil-works/pi-coding-agent";
-import { Box, Markdown, Text, truncateToWidth, type TUI } from "@earendil-works/pi-tui";
+import {
+	Box,
+	Markdown,
+	Text,
+	truncateToWidth,
+	visibleWidth,
+	wrapTextWithAnsi,
+	type TUI,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+} from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
 const CHILD_ENV = "PI_SUBAGENT_CHILD";
 const MESSAGE_TYPE = "subagent-result";
 const WIDGET_KEY = "subagent";
 const MAX_WIDGET_ROWS = 6;
+const MAX_LOG_LINES = 500;
 const MAX_RUNNING = 8;
 const MAX_OUTPUT_CHARS = 50_000;
 const COLLAPSED_LINES = 12;
@@ -50,6 +63,9 @@ interface Run {
 	output: string;
 	error?: string;
 	stderr: string;
+	/** Plain-text activity log shown in the peek overlay; newest last. */
+	log: string[];
+	stopRequested?: boolean;
 	proc?: ChildProcess;
 }
 
@@ -99,10 +115,26 @@ function assistantText(message: AssistantMessage): string {
 		.trim();
 }
 
-function describeTool(name: string, args: Record<string, unknown> | undefined): string {
+function describeTool(name: string, args: Record<string, unknown> | undefined, max = 24): string {
 	const arg = name === "bash" ? args?.command : (args?.path ?? args?.file_path);
 	if (typeof arg !== "string" || !arg.trim()) return name;
-	return `${name} ${oneLine(name === "bash" ? arg : basename(arg), 24)}`;
+	return `${name} ${oneLine(name === "bash" ? arg : basename(arg), max)}`;
+}
+
+function toolResultTail(result: unknown, lines: number): string[] {
+	const content = (result as { content?: Array<{ type: string; text?: string }> } | undefined)?.content;
+	if (!Array.isArray(content)) return [];
+	const text = content
+		.filter((part) => part.type === "text" && part.text)
+		.map((part) => part.text)
+		.join("\n")
+		.trimEnd();
+	return text ? text.split("\n").slice(-lines) : [];
+}
+
+function padToWidth(text: string, width: number): string {
+	const fitted = truncateToWidth(text, width, "…");
+	return fitted + " ".repeat(Math.max(0, width - visibleWidth(fitted)));
 }
 
 function statusIcon(status: Status): string {
@@ -122,7 +154,9 @@ export default function (pi: ExtensionAPI) {
 	const runs: Run[] = [];
 	let nextId = 1;
 	let ui: ExtensionContext["ui"] | undefined;
+	let mode: ExtensionContext["mode"] | undefined;
 	let active = false;
+	let peekOpen = false;
 
 	const running = () => runs.filter((r) => r.status === "running");
 
@@ -170,7 +204,19 @@ export default function (pi: ExtensionAPI) {
 				WIDGET_KEY,
 				(t, theme) => {
 					tui = t;
-					return { render: (width: number) => renderWidget(host.theme ?? theme, width), invalidate: () => {} };
+					return {
+						render: (width: number) => renderWidget(host.theme ?? theme, width),
+						invalidate: () => {},
+						// Row 0 is the heading; row i is the i-th shown child.
+						handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => {
+							if (event.type !== "click" || event.button !== "left") return undefined;
+							if (event.shift || event.alt || event.ctrl) return undefined;
+							const run = running().slice(0, MAX_WIDGET_ROWS)[event.y - 1];
+							if (!run) return undefined;
+							peek(run);
+							return { handled: true };
+						},
+					};
 				},
 				{ placement: "aboveEditor" },
 			);
@@ -188,6 +234,80 @@ export default function (pi: ExtensionAPI) {
 		if (run.activity === activity) return;
 		run.activity = activity;
 		tui?.requestRender();
+	};
+
+	const addLog = (run: Run, ...lines: string[]) => {
+		run.log.push(...lines);
+		if (run.log.length > MAX_LOG_LINES) run.log.splice(0, run.log.length - MAX_LOG_LINES);
+	};
+
+	const renderPeek = (run: Run, theme: Theme, width: number, rows: number, armedStop: boolean): string[] => {
+		const inner = Math.max(10, width - 4);
+		const border = (text: string) => theme.fg("border", text);
+		const row = (text = "") => `${border("│")} ${padToWidth(text, inner)} ${border("│")}`;
+		const wrap = (text: string) => wrapTextWithAnsi(text, inner);
+
+		const elapsed = (run.endedAt ?? Date.now()) - run.startedAt;
+		const title = ` ${statusIcon(run.status)} subagent #${run.id} · ${summary(run, elapsed)} `;
+		const top = `╭─${theme.fg("accent", truncateToWidth(title, inner, "…"))}`;
+		const lines = [top + border(`${"─".repeat(Math.max(0, width - 1 - visibleWidth(top)))}╮`)];
+		lines.push(...wrap(theme.fg("muted", run.task)).slice(0, 3).map(row));
+		if (run.model) lines.push(row(theme.fg("dim", `model: ${run.model}`)));
+		lines.push(border(`├${"─".repeat(width - 2)}┤`));
+
+		const footer: string[] = [];
+		if (run.error) footer.push(...wrap(theme.fg("error", run.error)).slice(0, 2));
+		if (run.sessionId) footer.push(theme.fg("dim", `pi --session ${run.sessionId}`));
+		const keys = run.status !== "running" ? "esc close" : armedStop ? "s again to stop · esc close" : "s stop · esc close";
+		footer.push(theme.fg(armedStop ? "warning" : "dim", keys));
+
+		// The overlay takes at most 80% of the terminal; the log gets what is left.
+		const budget = Math.max(3, Math.floor(rows * 0.8) - lines.length - footer.length - 2);
+		const body = run.log.length > 0 ? run.log.flatMap(wrap) : [theme.fg("dim", "(no activity yet)")];
+		const tail = body.slice(-budget);
+		lines.push(...tail.map(row));
+		for (let i = tail.length; i < Math.min(budget, 3); i++) lines.push(row());
+
+		lines.push(border(`├${"─".repeat(width - 2)}┤`));
+		lines.push(...footer.map(row));
+		lines.push(border(`╰${"─".repeat(width - 2)}╯`));
+		return lines;
+	};
+
+	const peek = (run: Run) => {
+		if (!ui || mode !== "tui" || peekOpen) return;
+		peekOpen = true;
+		let timer: ReturnType<typeof setInterval> | undefined;
+		const cleanup = () => {
+			if (timer) clearInterval(timer);
+			timer = undefined;
+			peekOpen = false;
+		};
+		void ui
+			.custom<void>(
+				(t, theme, keybindings, done) => {
+					let armedStop = false;
+					timer = setInterval(() => t.requestRender(), 1000);
+					timer.unref();
+					return {
+						render: (width: number) => renderPeek(run, theme, width, t.terminal.rows, armedStop),
+						handleInput: (data: string) => {
+							if (keybindings.matches(data, "tui.select.cancel") || data === "q") {
+								cleanup();
+								done();
+							} else if (data === "s" && run.status === "running") {
+								if (armedStop) stop(run);
+								armedStop = !armedStop;
+								t.requestRender();
+							}
+						},
+						invalidate: () => {},
+						dispose: cleanup,
+					};
+				},
+				{ overlay: true, overlayOptions: { anchor: "center", width: "80%", maxHeight: "80%" } },
+			)
+			.finally(cleanup);
 	};
 
 	const deliver = (run: Run) => {
@@ -215,9 +335,10 @@ export default function (pi: ExtensionAPI) {
 			output,
 			error: run.error,
 		};
+		// A stop the user asked for adds the result to the context without a new turn.
 		pi.sendMessage(
 			{ customType: MESSAGE_TYPE, content: lines.join("\n"), display: true, details },
-			{ deliverAs: "followUp", triggerTurn: true },
+			{ deliverAs: "followUp", triggerTurn: !run.stopRequested },
 		);
 	};
 
@@ -241,6 +362,7 @@ export default function (pi: ExtensionAPI) {
 			activity: "starting",
 			output: "",
 			stderr: "",
+			log: [],
 		};
 		runs.push(run);
 
@@ -261,6 +383,8 @@ export default function (pi: ExtensionAPI) {
 				id?: string;
 				toolName?: string;
 				args?: Record<string, unknown>;
+				result?: unknown;
+				isError?: boolean;
 				message?: AssistantMessage;
 			};
 			try {
@@ -272,13 +396,21 @@ export default function (pi: ExtensionAPI) {
 			if (event.type === "turn_start" || event.type === "tool_execution_end") setActivity(run, "thinking");
 			if (event.type === "tool_execution_start" && event.toolName) {
 				setActivity(run, describeTool(event.toolName, event.args));
+				addLog(run, `→ ${describeTool(event.toolName, event.args, 200)}`);
+			}
+			if (event.type === "tool_execution_end") {
+				const tail = toolResultTail(event.result, 3).map((l) => `  ⎿ ${l}`);
+				addLog(run, ...(event.isError ? [`  ✗ ${event.toolName ?? "tool"} failed`, ...tail] : tail));
 			}
 			if (event.type !== "message_end" || event.message?.role !== "assistant") return;
 			const message = event.message;
 			run.turns++;
 			run.cost += message.usage?.cost?.total ?? 0;
 			const text = assistantText(message);
-			if (text) run.output = text;
+			if (text) {
+				run.output = text;
+				addLog(run, ...text.split("\n"));
+			}
 			if (message.stopReason === "error") run.error = message.errorMessage ?? "model error";
 			if (active && message.usage) {
 				pi.appendUsage({
@@ -317,7 +449,8 @@ export default function (pi: ExtensionAPI) {
 		proc.on("error", (error) => finish("failed", `spawn failed: ${error.message}`));
 		proc.on("close", (code, signal) => {
 			if (buffer.trim()) onEvent(buffer);
-			if (signal) finish("stopped", `terminated by ${signal}`);
+			if (run.stopRequested) finish("stopped", "stopped by user");
+			else if (signal) finish("stopped", `terminated by ${signal}`);
 			else if (code !== 0) finish("failed", `exit code ${code}: ${oneLine(run.stderr, 500)}`);
 			else if (run.error) finish("failed", run.error);
 			else finish("completed");
@@ -329,6 +462,7 @@ export default function (pi: ExtensionAPI) {
 
 	const stop = (run: Run) => {
 		if (run.status !== "running" || !run.proc) return;
+		run.stopRequested = true;
 		const proc = run.proc;
 		proc.kill("SIGTERM");
 		const timer = setTimeout(() => {
@@ -340,6 +474,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		active = true;
 		ui = ctx.ui;
+		mode = ctx.mode;
 		widgetRegistered = false;
 		tui = undefined;
 		refreshWidget();
@@ -434,7 +569,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("subagents", {
-		description: "List subagents; pick a running one to stop it",
+		description: "List subagents; pick one to peek at its activity or stop it",
 		handler: async (_args, ctx) => {
 			if (runs.length === 0) {
 				ctx.ui.notify("No subagents in this session", "info");
@@ -451,7 +586,9 @@ export default function (pi: ExtensionAPI) {
 			);
 			const run = labels.find((l) => l.label === choice)?.run;
 			if (!run) return;
-			if (run.status === "running") {
+			if (ctx.mode === "tui") {
+				peek(run);
+			} else if (run.status === "running") {
 				if (await ctx.ui.confirm(`Stop subagent #${run.id}?`, oneLine(run.task, 200))) stop(run);
 			} else if (run.sessionId) {
 				ctx.ui.notify(`Transcript: pi --session ${run.sessionId}`, "info");
