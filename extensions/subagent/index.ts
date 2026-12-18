@@ -44,6 +44,7 @@ interface Run {
 	sessionId?: string;
 	turns: number;
 	cost: number;
+	activity: string;
 	output: string;
 	error?: string;
 	stderr: string;
@@ -96,6 +97,12 @@ function assistantText(message: AssistantMessage): string {
 		.trim();
 }
 
+function describeTool(name: string, args: Record<string, unknown> | undefined): string {
+	const arg = name === "bash" ? args?.command : (args?.path ?? args?.file_path);
+	if (typeof arg !== "string" || !arg.trim()) return name;
+	return `${name} ${oneLine(name === "bash" ? arg : basename(arg), 24)}`;
+}
+
 function statusIcon(status: Status): string {
 	return status === "completed" ? "✓" : status === "running" ? "⧗" : "✗";
 }
@@ -117,10 +124,40 @@ export default function (pi: ExtensionAPI) {
 
 	const running = () => runs.filter((r) => r.status === "running");
 
+	// One footer segment per running child; zero-padded keys keep them in id order.
+	const shownKeys = new Map<string, string>();
+	let ticker: ReturnType<typeof setInterval> | undefined;
+
+	const stopTicker = () => {
+		if (ticker) clearInterval(ticker);
+		ticker = undefined;
+	};
+
 	const refreshStatus = () => {
 		if (!active || !ui) return;
-		const n = running().length;
-		ui.setStatus(STATUS_KEY, n > 0 ? ui.theme.fg("accent", `⧗ ${n} subagent${n === 1 ? "" : "s"}`) : undefined);
+		const now = Date.now();
+		const keys = new Map<string, string>();
+		for (const run of running()) {
+			const key = `${STATUS_KEY}-${String(run.id).padStart(3, "0")}`;
+			const text = ui.theme.fg("accent", `⧗ #${run.id} ${run.activity} ${formatElapsed(now - run.startedAt)}`);
+			keys.set(key, text);
+			if (shownKeys.get(key) !== text) ui.setStatus(key, text);
+		}
+		for (const key of shownKeys.keys()) if (!keys.has(key)) ui.setStatus(key, undefined);
+		shownKeys.clear();
+		for (const [key, text] of keys) shownKeys.set(key, text);
+
+		if (keys.size === 0) stopTicker();
+		else if (!ticker) {
+			ticker = setInterval(refreshStatus, 1000);
+			ticker.unref();
+		}
+	};
+
+	const setActivity = (run: Run, activity: string) => {
+		if (run.activity === activity) return;
+		run.activity = activity;
+		refreshStatus();
 	};
 
 	const deliver = (run: Run) => {
@@ -171,6 +208,7 @@ export default function (pi: ExtensionAPI) {
 			startedAt: Date.now(),
 			turns: 0,
 			cost: 0,
+			activity: "starting",
 			output: "",
 			stderr: "",
 		};
@@ -188,13 +226,23 @@ export default function (pi: ExtensionAPI) {
 
 		const onEvent = (line: string) => {
 			if (!line.trim()) return;
-			let event: { type?: string; id?: string; message?: AssistantMessage };
+			let event: {
+				type?: string;
+				id?: string;
+				toolName?: string;
+				args?: Record<string, unknown>;
+				message?: AssistantMessage;
+			};
 			try {
 				event = JSON.parse(line);
 			} catch {
 				return;
 			}
 			if (event.type === "session" && event.id) run.sessionId = event.id;
+			if (event.type === "turn_start" || event.type === "tool_execution_end") setActivity(run, "thinking");
+			if (event.type === "tool_execution_start" && event.toolName) {
+				setActivity(run, describeTool(event.toolName, event.args));
+			}
 			if (event.type !== "message_end" || event.message?.role !== "assistant") return;
 			const message = event.message;
 			run.turns++;
@@ -266,6 +314,9 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", () => {
+		stopTicker();
+		for (const key of shownKeys.keys()) ui?.setStatus(key, undefined);
+		shownKeys.clear();
 		active = false;
 		for (const run of running()) stop(run);
 	});
