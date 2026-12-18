@@ -20,10 +20,18 @@
  * idle.
  *
  * While sends are pending, the footer status shows the count and a countdown
- * to the next one. The `/schedule-cancel` command cancels all pending sends.
+ * to the next one. `/schedules` lists pending sends and cancels individual
+ * ones; `/schedule-cancel` cancels all pending sends.
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import {
+	matchesKey,
+	truncateToWidth,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 
 const UNIT_SECONDS: Record<string, number> = { s: 1, m: 60, h: 3600 };
 
@@ -51,6 +59,7 @@ function formatCountdown(seconds: number): string {
 interface PendingSend {
 	fireAt: number;
 	timer: ReturnType<typeof setTimeout>;
+	preview: string;
 }
 
 export default function (pi: ExtensionAPI) {
@@ -69,6 +78,12 @@ export default function (pi: ExtensionAPI) {
 		const next = Math.min(...pending.map((p) => p.fireAt));
 		const remaining = Math.max(0, Math.ceil((next - Date.now()) / 1000));
 		ctx.ui.setStatus("scheduled-send", `⏰ ${pending.length} scheduled, next in ${formatCountdown(remaining)} · /schedule-cancel to cancel`);
+	}
+
+	function cancelEntry(entry: PendingSend) {
+		clearTimeout(entry.timer);
+		const index = pending.indexOf(entry);
+		if (index !== -1) pending.splice(index, 1);
 	}
 
 	// Schedules `text` for later delivery. Returns true when a send was armed.
@@ -98,11 +113,12 @@ export default function (pi: ExtensionAPI) {
 
 		const entry = {} as PendingSend;
 		entry.fireAt = Date.now() + seconds * 1000;
+		entry.preview = message.split("\n", 1)[0];
 		entry.timer = setTimeout(() => {
-			pending.splice(pending.indexOf(entry), 1);
+			cancelEntry(entry);
+			updateStatus(ctx);
 			pi.sendUserMessage(message, { deliverAs: "followUp" });
 			ctx.ui.notify(`Scheduled message sent after ${formatDelay(seconds)}`, "info");
-			updateStatus(ctx);
 		}, seconds * 1000);
 		// Do not keep the process alive only for a pending timer.
 		if (typeof entry.timer === "object" && "unref" in entry.timer) entry.timer.unref();
@@ -137,12 +153,183 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	pi.registerCommand("schedules", {
+		description: "Show pending scheduled sends (↑/↓/j/k move, enter/x cancel, c cancel all; plain printout outside the TUI)",
+		handler: async (_args, ctx) => {
+			const sorted = () => [...pending].sort((a, b) => a.fireAt - b.fireAt);
+			const clock = (t: number) => new Date(t).toTimeString().slice(0, 5);
+			const remaining = (t: number) => formatCountdown(Math.max(0, Math.ceil((t - Date.now()) / 1000)));
+			const lineFor = (p: PendingSend) => `⏰ in ${remaining(p.fireAt)} · at ${clock(p.fireAt)} · ${p.preview}`;
+
+			if (ctx.mode !== "tui") {
+				if (pending.length === 0) {
+					ctx.ui.notify("No scheduled sends pending", "info");
+					return;
+				}
+				const lines = [`${pending.length} scheduled send${pending.length === 1 ? "" : "s"}`];
+				sorted().forEach((p, i) => lines.push(`  ${i + 1}. ${lineFor(p)}`));
+				ctx.ui.notify(lines.join("\n"), "info");
+				return;
+			}
+
+			await ctx.ui.custom<void>((tui, theme, kb, done) => {
+				let cursor = 0;
+				let confirmingClear = false;
+				let cachedWidth: number | undefined;
+				let cachedLines: string[] | undefined;
+				// Mouse geometry, recorded on each render: local y of each row and of the buttons line.
+				let rowY: number[] = [];
+				let buttonsY = -1;
+				let buttons: { x0: number; x1: number; action: "clear" | "close" | "yes" | "no" }[] = [];
+				const invalidate = () => {
+					cachedWidth = undefined;
+					cachedLines = undefined;
+				};
+				let closed = false;
+				const close = () => {
+					if (closed) return;
+					closed = true;
+					clearInterval(tick);
+					done();
+				};
+				// Keep the countdowns ticking while the overlay is open.
+				const tick = setInterval(() => {
+					invalidate();
+					tui.requestRender();
+				}, 1000);
+				if (typeof tick === "object" && "unref" in tick) tick.unref();
+				const cancelAt = (index: number) => {
+					const sends = sorted();
+					const entry = sends[index];
+					if (!entry) return;
+					cancelEntry(entry);
+					updateStatus(ctx);
+					if (cursor >= sends.length - 1) cursor = Math.max(0, sends.length - 2);
+				};
+				const clearAll = () => {
+					confirmingClear = false;
+					for (const p of [...pending]) cancelEntry(p);
+					updateStatus(ctx);
+					cursor = 0;
+				};
+				return {
+					invalidate,
+					render(width: number): string[] {
+						if (cachedLines && cachedWidth === width) return cachedLines;
+						const sends = sorted();
+						const fit = (line: string) => truncateToWidth(line, width, "…");
+						const lines = [fit(theme.fg("accent", ` Scheduled sends (${sends.length})`)), ""];
+						if (sends.length === 0) {
+							lines.push(fit(theme.fg("dim", "  No scheduled sends pending.")));
+							rowY = [];
+						} else {
+							rowY = sends.map((_, i) => lines.length + i);
+							sends.forEach((p, i) => {
+								const mark = i === cursor ? theme.fg("accent", "❯") : " ";
+								const content = `${mark} ${lineFor(p)}`;
+								const pad = Math.max(1, width - 2 - visibleWidth(content));
+								lines.push(fit(`${content}${" ".repeat(pad)}${theme.fg("dim", "✕")}`));
+							});
+						}
+						lines.push("");
+						if (confirmingClear) {
+							lines.push(fit(theme.fg("warning", `Cancel all ${sends.length} scheduled sends? (y/n)`)));
+						} else {
+							lines.push(fit(theme.fg("dim", "↑/↓/j/k move · enter/x cancel · c cancel all · q/esc close")));
+						}
+						const left = confirmingClear
+							? { label: "[ yes ]", action: "yes" as const }
+							: { label: "[ cancel all ]", action: "clear" as const };
+						const right = confirmingClear
+							? { label: "[ no ]", action: "no" as const }
+							: { label: "[ close ]", action: "close" as const };
+						const prefix = "  ";
+						const gap = "  ";
+						buttons = [
+							{ x0: prefix.length, x1: prefix.length + left.label.length - 1, action: left.action },
+							{
+								x0: prefix.length + left.label.length + gap.length,
+								x1: prefix.length + left.label.length + gap.length + right.label.length - 1,
+								action: right.action,
+							},
+						];
+						buttonsY = lines.length;
+						lines.push(fit(`${prefix}${theme.fg("dim", left.label)}${gap}${theme.fg("dim", right.label)}`));
+						cachedWidth = width;
+						cachedLines = lines;
+						return lines;
+					},
+					handleInput(data: string): void {
+						if (confirmingClear) {
+							if (matchesKey(data, "y")) {
+								clearAll();
+							} else if (matchesKey(data, "n") || matchesKey(data, "q") || kb.matches(data, "tui.select.cancel")) {
+								confirmingClear = false;
+							}
+							// Other keys keep the confirmation open.
+							invalidate();
+							tui.requestRender();
+							return;
+						}
+						if (kb.matches(data, "tui.select.cancel") || matchesKey(data, "ctrl+c") || matchesKey(data, "q")) {
+							close();
+							return;
+						}
+						const sends = sorted();
+						if (sends.length === 0) return;
+						if (kb.matches(data, "tui.select.up") || matchesKey(data, "k")) {
+							cursor = (cursor - 1 + sends.length) % sends.length;
+						} else if (kb.matches(data, "tui.select.down") || matchesKey(data, "j")) {
+							cursor = (cursor + 1) % sends.length;
+						} else if (kb.matches(data, "tui.select.confirm") || matchesKey(data, "x")) {
+							cancelAt(cursor);
+						} else if (matchesKey(data, "c")) {
+							confirmingClear = true;
+						} else {
+							return;
+						}
+						invalidate();
+						tui.requestRender();
+					},
+					handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+						if (event.type !== "click" || event.button !== "left") return undefined;
+						if (event.y === buttonsY) {
+							const hit = buttons.find((b) => event.x >= b.x0 && event.x <= b.x1);
+							if (hit) {
+								if (hit.action === "close") {
+									close();
+									return { handled: true };
+								}
+								if (hit.action === "yes") clearAll();
+								else if (hit.action === "no") confirmingClear = false;
+								else if (pending.length > 0) confirmingClear = true;
+								invalidate();
+								tui.requestRender();
+								return { handled: true };
+							}
+						}
+						// Like unmatched keys: other clicks do not dismiss the confirmation.
+						if (confirmingClear) return { handled: true };
+						const row = rowY.indexOf(event.y);
+						if (row !== -1) {
+							if (event.x >= event.width - 2 || event.clickCount === 2) cancelAt(row);
+							else cursor = row;
+							invalidate();
+							tui.requestRender();
+							return { handled: true };
+						}
+						return undefined;
+					},
+				};
+			});
+		},
+	});
+
 	pi.registerCommand("schedule-cancel", {
 		description: "Cancel all pending scheduled sends",
 		handler: async (_args, ctx) => {
 			const count = pending.length;
-			for (const p of pending) clearTimeout(p.timer);
-			pending.length = 0;
+			for (const p of [...pending]) cancelEntry(p);
 			updateStatus(ctx);
 			ctx.ui.notify(count === 0 ? "No scheduled sends pending" : `Cancelled ${count} scheduled send${count === 1 ? "" : "s"}`, "info");
 		},
