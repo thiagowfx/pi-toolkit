@@ -109,6 +109,8 @@ Asks a side question without touching the conversation.
 - The question and the answer never enter the transcript, the session, or the
   LLM context, and the request uses a fresh session ID with no cache
   retention, so asides never touch the conversation's continuation state.
+  When the cheapest model fails after its retries are exhausted, one
+  fallback attempt runs with the next-cheapest model.
 - Works while the agent runs; the command never becomes a steering or
   follow-up message. One question at a time.
 
