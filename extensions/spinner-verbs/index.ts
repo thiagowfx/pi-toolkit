@@ -3,10 +3,12 @@
  * in the style of Claude Code's status line: "Spelunking...", "Cogitating...".
  *
  * Uses ctx.ui.setWorkingMessage(), so the message survives loader recreations
- * between turns. Restores the default "Working..." when the agent settles.
+ * between turns. Each verb gets its own random pastel color, in the Claude Code
+ * style. Restores the default "Working..." when the agent settles.
  * No commands, no keys.
  */
 
+import { okhslColor } from "@earendil-works/pi-tui";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const VERBS = [
@@ -67,7 +69,12 @@ const VERBS = [
 	"Wrangling",
 ];
 
-const ROTATE_MS = 1600;
+const ROTATE_MS = 4000;
+
+function randomPastel() {
+	// Random hue, fixed pastel saturation/lightness.
+	return okhslColor(Math.random() * 360, 0.7, 0.75);
+}
 
 export default function (pi: ExtensionAPI) {
 	let timer: ReturnType<typeof setInterval> | null = null;
@@ -79,7 +86,7 @@ export default function (pi: ExtensionAPI) {
 			verb = VERBS[Math.floor(Math.random() * VERBS.length)];
 		} while (verb === lastVerb);
 		lastVerb = verb;
-		ctx.ui.setWorkingMessage(ctx.ui.theme.fg("muted", `${verb}...`));
+		ctx.ui.setWorkingMessage(ctx.ui.theme.style(`${verb}...`, { fg: randomPastel() }));
 	}
 
 	function start(ctx: ExtensionContext) {
