@@ -226,6 +226,8 @@ consolidation pass over an Obsidian agent journal.
   `/dream-run` (start now, also the first run).
 - **Shell:** `just dream`, `just dream-plan`, and `just dream-run [provider/id]`
   run the same commands headless (`pi -p --no-session`), with no model call.
+  `just dream-stop [run-id]` stops a live run: it kills the runner's process
+  group, so the batch in flight dies too, and removes the lock.
 - **Watch a run:** `just dream-log [run-id] [--once]` follows a run live: each
   step with its notes and topics, every tool call and edit, model errors, a
   heartbeat while the model works, and per-step turns and cost. It exits when
