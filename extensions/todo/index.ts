@@ -490,7 +490,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("todos", {
-		description: "Show the todo list (↑/↓/j/k move, enter cycle status, n new, x delete, c clear all; plain printout outside the TUI)",
+		description: "Show the todo list (↑/↓/j/k move, enter cycle status, shift+enter complete, n new, x delete, c clear all; plain printout outside the TUI)",
 		handler: async (_args, ctx) => {
 			const visible = state.tasks.filter((t) => t.status !== "deleted");
 			if (ctx.mode !== "tui") {
@@ -552,6 +552,14 @@ export default function (pi: ExtensionAPI) {
 						error = e instanceof Error ? e.message : String(e);
 					}
 				};
+				const completeTask = (task: Task) => {
+					if (task.status === "completed") return;
+					try {
+						mutate({ action: "update", id: task.id, status: "completed" });
+					} catch (e) {
+						error = e instanceof Error ? e.message : String(e);
+					}
+				};
 				return {
 					invalidate,
 					render(width: number): string[] {
@@ -581,7 +589,7 @@ export default function (pi: ExtensionAPI) {
 							lines.push(fit(theme.fg("error", error)));
 						} else {
 							lines.push(
-								fit(theme.fg("dim", "↑/↓/j/k move · enter advance · n new · x delete · c clear all · q/esc close")),
+								fit(theme.fg("dim", "↑/↓/j/k move · enter advance · ⇧enter complete · n new · x delete · c clear all · q/esc close")),
 							);
 						}
 						const clearLabel = "[ clear all ]";
@@ -666,6 +674,8 @@ export default function (pi: ExtensionAPI) {
 							cursor = (cursor + 1) % tasks.length;
 						} else if (kb.matches(data, "tui.select.confirm")) {
 							cycleStatus(tasks[cursor]);
+						} else if (matchesKey(data, "shift+enter")) {
+							completeTask(tasks[cursor]);
 						} else if (matchesKey(data, "x")) {
 							del(tasks[cursor].id);
 						} else if (matchesKey(data, "c")) {
