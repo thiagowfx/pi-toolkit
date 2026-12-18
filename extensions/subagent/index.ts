@@ -176,7 +176,7 @@ export default function (pi: ExtensionAPI) {
 	let ui: ExtensionContext["ui"] | undefined;
 	let mode: ExtensionContext["mode"] | undefined;
 	let active = false;
-	let peekOpen = false;
+	let closePeek: (() => void) | undefined;
 
 	const running = () => runs.filter((r) => r.status === "running");
 
@@ -234,10 +234,17 @@ export default function (pi: ExtensionAPI) {
 					return {
 						render: (width: number) => renderWidget(host.theme ?? theme, width),
 						invalidate: () => {},
-						// Row 0 is the heading; row i is the i-th shown child.
+						// Row 0 is the heading; row i is the i-th shown child. While the
+						// peek overlay is open, any click on the widget closes it: pi
+						// routes clicks outside an overlay to the layout below, and this
+						// widget is the only part of it this extension can see.
 						handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => {
 							if (event.type !== "click" || event.button !== "left") return undefined;
 							if (event.shift || event.alt || event.ctrl) return undefined;
+							if (closePeek) {
+								closePeek();
+								return { handled: true };
+							}
 							const run = running().slice(0, MAX_WIDGET_ROWS)[event.y - 1];
 							if (!run) return undefined;
 							peek(run);
@@ -302,26 +309,28 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const peek = (run: Run) => {
-		if (!ui || mode !== "tui" || peekOpen) return;
-		peekOpen = true;
+		if (!ui || mode !== "tui" || closePeek) return;
 		let timer: ReturnType<typeof setInterval> | undefined;
 		const cleanup = () => {
 			if (timer) clearInterval(timer);
 			timer = undefined;
-			peekOpen = false;
+			closePeek = undefined;
 		};
 		void ui
 			.custom<void>(
 				(t, theme, keybindings, done) => {
 					let armedStop = false;
+					closePeek = () => {
+						cleanup();
+						done();
+					};
 					timer = setInterval(() => t.requestRender(), 1000);
 					timer.unref();
 					return {
 						render: (width: number) => renderPeek(run, theme, width, t.terminal.rows, armedStop),
 						handleInput: (data: string) => {
 							if (keybindings.matches(data, "tui.select.cancel") || data === "q") {
-								cleanup();
-								done();
+								closePeek?.();
 							} else if (data === "s" && run.status === "running") {
 								if (armedStop) stop(run);
 								armedStop = !armedStop;
