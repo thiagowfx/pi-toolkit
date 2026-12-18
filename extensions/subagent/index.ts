@@ -43,8 +43,10 @@ const WIDGET_KEY = "subagent";
 const MAX_WIDGET_ROWS = 6;
 const MAX_LOG_LINES = 500;
 // Peek overlay size, in percent of the terminal.
-const PEEK_WIDTH_PCT = 95;
-const PEEK_HEIGHT_PCT = 90;
+const PEEK_WIDTH_PCT = 85;
+const PEEK_HEIGHT_PCT = 85;
+// The log area starts at this many rows and grows with the log.
+const PEEK_MIN_LOG_ROWS = 10;
 const MAX_RUNNING = 8;
 const MAX_OUTPUT_CHARS = 50_000;
 const COLLAPSED_LINES = 12;
@@ -269,7 +271,7 @@ export default function (pi: ExtensionAPI) {
 		const body = run.log.length > 0 ? run.log.flatMap(wrap) : [theme.fg("dim", "(no activity yet)")];
 		const tail = body.slice(-budget);
 		lines.push(...tail.map(row));
-		for (let i = tail.length; i < budget; i++) lines.push(row());
+		for (let i = tail.length; i < Math.min(budget, PEEK_MIN_LOG_ROWS); i++) lines.push(row());
 
 		lines.push(border(`├${"─".repeat(width - 2)}┤`));
 		lines.push(...footer.map(row));
