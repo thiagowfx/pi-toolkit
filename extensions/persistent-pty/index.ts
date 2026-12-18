@@ -533,7 +533,7 @@ class PersistentPtyManager {
 		return this.toSessionInfo(session);
 	}
 
-	async send(id: string, input: string, waitMs?: number): Promise<PtyReadResult> {
+	async send(id: string, input: string, waitMs?: number, raw = false): Promise<PtyReadResult> {
 		const session = this.sessions.get(id);
 		if (!session) {
 			throw new Error(`PTY session "${id}" does not exist.`);
@@ -541,7 +541,9 @@ class PersistentPtyManager {
 
 		this.refreshIdleTimer(session);
 		const effectiveWaitMs = waitMs ?? this.defaultWaitMs;
-		const payload = input.endsWith("\n") ? input : `${input}\n`;
+		// The trailing newline is right for shell commands but corrupts single
+		// keystrokes sent to a TUI (it arrives as an extra "\n" keypress).
+		const payload = raw || input.endsWith("\n") ? input : `${input}\n`;
 
 		if (session.alive && session.process.stdin && !session.process.stdin.destroyed) {
 			session.process.stdin.write(payload);
@@ -715,6 +717,12 @@ const Params = Type.Object({
 	}),
 	sessionId: Type.Optional(Type.String({ description: "Session identifier (default: 'default')" })),
 	input: Type.Optional(Type.String({ description: "Command or input text to send when action is 'send'" })),
+	raw: Type.Optional(
+		Type.Boolean({
+			description:
+				"send: write input exactly as given; by default a newline is appended when missing. Use raw for single keystrokes into a TUI.",
+		}),
+	),
 	mode: Type.Optional(
 		Type.Union([Type.Literal("unread"), Type.Literal("tail")], { description: "Read mode when action is 'read' (default: 'unread')" }),
 	),
@@ -741,6 +749,7 @@ export default function persistentPtyExtension(pi: ExtensionAPI): void {
 		promptGuidelines: [
 			"Prefer the bash tool for one-off commands. Use pty_session only when state must survive across calls: cd, exported variables, SSH, REPLs, interactive debuggers, or programs that need a real terminal.",
 			"Sessions idle for 15 minutes are killed automatically. Re-read with action 'read' instead of re-sending a command.",
+		"send appends a newline when the input lacks one. For single keystrokes into a TUI (arrows, Escape, letters), pass raw: true so no newline is added.",
 		],
 		parameters: Params,
 		async execute(_toolCallId, params: PtyParams, _signal, _onUpdate, ctx) {
@@ -798,7 +807,7 @@ export default function persistentPtyExtension(pi: ExtensionAPI): void {
 			const waitMs = typeof params.waitMs === "number" && params.waitMs >= 0 ? params.waitMs : 400;
 			manager.createOrGet(sessionId, ctx?.cwd ?? process.cwd());
 			try {
-				const res = await manager.send(sessionId, input, waitMs);
+				const res = await manager.send(sessionId, input, waitMs, params.raw === true);
 				return {
 					content: [
 						{
