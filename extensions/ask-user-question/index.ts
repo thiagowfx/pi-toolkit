@@ -449,9 +449,12 @@ export default function (pi: ExtensionAPI) {
 			const problem = validate(questions);
 			if (problem) throw new Error(problem);
 
-			const answers = await serialized(() =>
-				ctx.mode === "tui" ? showDialog(ctx, questions, signal) : askWithDialogs(ctx, questions, signal),
-			);
+			const answers = await serialized(() => {
+				if (ctx.mode !== "tui") return askWithDialogs(ctx, questions, signal);
+				// BEL: the terminal decides how to alert, e.g. a badge on a background tab.
+				if (process.stdout.isTTY) process.stdout.write("\x07");
+				return showDialog(ctx, questions, signal);
+			});
 			const details: Details = {
 				cancelled: !answers,
 				answers: answers
