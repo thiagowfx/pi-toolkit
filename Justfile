@@ -14,10 +14,26 @@ dream:
 dream-plan:
     @pi -p --no-session /dream-plan
 
-# Start a dream now in the background, e.g. `just dream-run provider/id`; the config's model wins
+# Start a dream now in the background, e.g. `just dream-run provider/id`; the config's model wins. -w/--watch follows the run with dream-log
 [group('dream')]
-dream-run model="":
-    @pi -p --no-session {{ if model != "" { "--model " + quote(model) } else { "" } }} /dream-run
+dream-run *args:
+    #!/bin/sh
+    set -eu
+    model=""
+    watch=0
+    set -- {{ args }}
+    for a in "$@"; do
+      case "$a" in
+        -w|--watch) watch=1 ;;
+        *) model="$a" ;;
+      esac
+    done
+    if [ -n "$model" ]; then
+      pi -p --no-session --model "$model" /dream-run
+    else
+      pi -p --no-session /dream-run
+    fi
+    [ "$watch" = 0 ] || exec node extensions/dream/log.ts
 
 # Follow a dream run live (newest by default): steps, tool calls, edits, errors, cost. --once prints and exits
 [group('dream')]
