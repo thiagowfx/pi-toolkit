@@ -232,7 +232,11 @@ class AnswerLines implements Component {
 		const contentWidth = Math.max(1, width - indent.length);
 		if (this.cacheWidth !== contentWidth) {
 			this.cacheWidth = contentWidth;
-			this.cacheLines = new Markdown(this.answer, 0, 0, getMarkdownTheme()).render(contentWidth);
+			// Muted base text marks the answer as an aside; the markdown theme's
+			// accents (code spans, links) still apply on top.
+			this.cacheLines = new Markdown(this.answer, 0, 0, getMarkdownTheme(), {
+				color: (text) => this.theme.fg("muted", text),
+			}).render(contentWidth);
 		}
 		let lines = this.cacheLines;
 		let truncated = false;
@@ -240,8 +244,9 @@ class AnswerLines implements Component {
 			lines = lines.slice(0, MAX_WIDGET_LINES);
 			truncated = true;
 		}
+		const label = `${this.theme.fg("accent", ICON)}${this.theme.fg("accent", this.theme.bold("btw:"))} `;
 		const rendered = lines.map((line, index) => {
-			const prefix = index === 0 ? `${ICON}${this.theme.bold("btw:")} ` : indent;
+			const prefix = index === 0 ? label : indent;
 			return truncateToWidth(`${prefix}${line}`, width);
 		});
 		if (truncated) rendered.push(truncateToWidth(this.theme.fg("dim", `${indent}…`), width));
