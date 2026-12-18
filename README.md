@@ -7,6 +7,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | Extension | What it does | Footer status |
 | --- | --- | --- |
 | `alias` | `/clear` for `/new`, `/rename` for `/name` (shows current name with no argument) | none |
+| `ask-user-question` | `ask_user_question` tool: the model asks 1-4 multiple-choice questions in one dialog | none |
 | `double-paste` | Second paste expands collapsed `[paste #N]` markers inline | `paste again to expand` hint |
 | `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
 | `powerline-status` | Powerline footer: model, thinking level, cwd, git branch, context, cache, cost | replaces the footer |
@@ -62,6 +63,29 @@ Recaps the session in two forms.
   input-heavy, so input price decides; ties prefer non-Google models, then
   output price); each request gets a fresh session ID and no cache retention,
   so recaps never touch the conversation's continuation state.
+
+### ask-user-question
+
+Lets the model ask instead of guess. The `ask_user_question` tool opens a
+dialog of 1-4 questions with 2-4 options each.
+
+- **Schema:** the same as Claude Code's `AskUserQuestion` and
+  `@juicesharp/rpiv-ask-user-question`: `question`, `header`, `options[]`
+  (`label`, `description`, optional `preview`), `multiSelect`.
+- **Keys:** `↑`/`↓` move, `Enter` selects, `1`-`5` pick directly,
+  `Tab`/`←`/`→` switch questions, `Space` toggles on multi-select, `Esc`
+  declines.
+- **Free text:** every question ends with a `Type something.` row. On
+  multi-select, the text goes back with the checked options. `Esc` leaves
+  the editor and keeps the draft.
+- **Previews:** a focused option's markdown `preview` shows beside the options
+  (terminal 100 columns or wider) or under them.
+- Answering the last open question submits. Parallel calls queue up, one
+  dialog at a time.
+- RPC hosts get plain select/input dialogs. Print and JSON runs (for example
+  subagents) do not see the tool.
+- About 500 lines; the rpiv package is about 6,600. Dropped: notes, the
+  submit/review tab, collapse mode, i18n, the config file, and the event bus.
 
 ### subagent
 
