@@ -84,6 +84,10 @@ the main session.
   lines of each tool output, and its replies. `s` twice stops a running
   child; `Esc`, `q`, or a click on the widget closes it. A stopped child's result joins the context without
   starting a turn.
+- **`/tree`:** subagent entries get labels: `▶ heron-1` at the start,
+  `✓ heron-1` or `✗ heron-1` at the result. The labeled-only filter
+  (`Ctrl+L` in `/tree`) lists them. `/subagent` also adds a start entry,
+  so the model knows about the run.
 - **Transcript:** each child saves its session, named `subagent: <task>`.
   Open it with `pi --session <id>` (the id is in the result message).
 - The child uses the current model and thinking level, unless the tool call
