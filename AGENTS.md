@@ -2,13 +2,42 @@
 
 Personal toolkit of [pi](https://pi.dev) extensions and prompt templates.
 
+## Layout
+
+- `extensions/<name>/index.ts`: one extension in one self-contained file. There are no
+  relative imports and no shared modules; code that two extensions need is copied.
+- `prompts/<name>.md`: prompt templates. The file name is the command: `c.md` is `/c`.
+- `package.json`: the `pi` manifest. It lists the extensions and the prompts glob.
+- `scripts/typecheck-extensions.sh`: the typecheck behind the `typecheck-extensions` hook.
+
+## How pi loads the package
+
+- The repo installs as a local path package (README, "Install"). Pi loads the TypeScript
+  through jiti, so there is no build step. `/reload` applies an edit.
+- Pi installs no dependencies for a local package, and `package.json` declares none. Import
+  only what pi supplies (`@earendil-works/pi-coding-agent`, `@earendil-works/pi-ai`,
+  `@earendil-works/pi-tui`, `typebox`) and `node:` built-ins.
+- The typecheck script links these packages from the installed pi into the gitignored
+  `node_modules/`. After one run, the pi API reference is local, in
+  `node_modules/@earendil-works/pi-coding-agent/`: `docs/extensions.md`,
+  `examples/extensions/`, and the types in `dist/`. Check an API there before you call it.
+
 ## Add an extension
 
-1. Write `extensions/<name>/index.ts`.
+1. Write `extensions/<name>/index.ts`. Start it with a doc comment: what the extension does,
+   its commands, tools, and keys, and the upstream project of a fork or port.
 2. List it in `pi.extensions` in `package.json`. Pi loads only the listed files; it does not
    scan `extensions/`.
-3. Add a row to the README extensions table and, when the extension has commands or
-   settings, a `### <name>` section.
+3. Add a row to the README extensions table, footer status included. When the extension has
+   commands or settings, also add a `### <name>` section.
+
+A fork keeps the upstream LICENSE in its directory, for example `extensions/todo/LICENSE`.
+
+## Add a prompt template
+
+Write `prompts/<name>.md` with a `description` in the frontmatter (command completion shows
+it), and add the command to the README "Prompts" list. The `./prompts/*.md` glob in
+`package.json` loads the file.
 
 ## Commands
 
@@ -19,7 +48,41 @@ Personal toolkit of [pi](https://pi.dev) extensions and prompt templates.
 - Free-text arguments are fine (`/btw <question>`, `/schedule 5m: ...`). The rule is about
   fixed subcommand words.
 
+## Extension conventions
+
+- The package also loads in headless `pi` children: subagent starts `pi --mode json -p`,
+  and the dream runner starts `pi -p`. Guard TUI-only features with `ctx.mode === "tui"`.
+  Guard dialogs, `notify`, `setStatus`, and `setWidget` with `ctx.hasUI`.
+- subagent and dream set `PI_SUBAGENT_CHILD=1` and `PI_DREAM_CHILD=1` in the child
+  environment. An extension that must not run in a child returns early when one is set.
+- Start timers and child processes in `session_start` or in the command that needs them, not
+  in the factory. Stop them in an idempotent `session_shutdown` handler: `/new`, `/resume`,
+  `/fork`, and `/reload` replace the extension instance.
+- Footer status: `ctx.ui.setStatus(key, text)`. powerline-status replaces the footer and
+  shows the status of every key.
+- Session state goes into the session, not to disk: `pi.appendEntry()` writes custom entries
+  that stay out of the LLM context, and the extension replays them on `session_start`
+  (goal, prompt-stash, session-recap, todo).
+- Side model calls (btw, goal, session-recap) use the cheapest available model, a fresh
+  `sessionId`, `cacheRetention: "none"`, the pi retry settings (`pi.getSettings().retry`),
+  and one fallback to the next-cheapest model. The three files have identical copies of the
+  helpers (`cheapestAvailableModel`, `fallbackModel`, `capConversation`, and others). Change
+  all three copies together.
+- Indent with tabs. double-paste and pi-version use two spaces; keep the style of the file.
+
 ## Checks
 
-`prek run --all-files` runs the hooks. `typecheck-extensions` runs `tsc --strict` on the
-extensions.
+- `prek run --all-files` runs the hooks. `typecheck-extensions` runs `tsc --strict` on the
+  extensions; `scripts/typecheck-extensions.sh` runs it alone.
+- There is no test suite. Exercise a change in pi after `/reload`. When it touches UI, also
+  run a headless prompt (`pi -p "<prompt>"`), the way the children run it.
+- A local hook in `.pre-commit-config.yaml` rejects one banned word in every file,
+  case-insensitive. Keep work-only names, hosts, and paths out of the repo. Write pi install
+  paths as `~/.pi/versions/<version>/`: a local version string can contain the word.
+- When codespell flags a real word, add it to `.codespell-ignore-words.txt`.
+
+## Commits
+
+Subject `<extension>: <change>`, for example `goal: /goal-clear replaces /goal clear`. A new
+extension: `Add <name> extension: <what it does>`. Other areas: `README:`, `prompts:`,
+`prek:`.
