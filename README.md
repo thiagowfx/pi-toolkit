@@ -205,6 +205,8 @@ consolidation pass over an Obsidian agent journal.
   automatic try waits 12 hours.
 - **Commands:** `/dream` (status), `/dream-plan` (batches, no run),
   `/dream-run` (start now, also the first run).
+- **Shell:** `just dream`, `just dream-plan`, and `just dream-run [provider/id]`
+  run the same commands headless (`pi -p --no-session`), with no model call.
 
 ### scheduled-send
 
