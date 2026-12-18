@@ -18,7 +18,7 @@ export default function (pi: ExtensionAPI) {
 	// Alias for the built-in /name command.
 	pi.registerCommand("rename", {
 		description: "Set session display name (alias for /name)",
-		handler: (args, ctx) => {
+		handler: async (args, ctx) => {
 			const name = args.trim();
 			if (!name) {
 				const currentName = pi.getSessionName();
