@@ -51,18 +51,33 @@ export default function (pi: ExtensionAPI) {
 		refreshStatus(ctx);
 	});
 
-	// Auto-unstash: right after the prompt is submitted (before the agent
-	// loop starts working), pop the most recent stash back into the editor.
-	// Only fills an empty editor so we never clobber text the user has
-	// already started typing.
-	pi.on("before_agent_start", async (_event, ctx) => {
-		if (ctx.mode !== "tui") return;
-		if (state.stack.length === 0) return;
-		if (ctx.ui.getEditorText().trim()) return;
+	// Pop the most recent stash back into the editor. Only fills an empty
+	// editor so we never clobber text the user has already started typing.
+	const popIntoEditor = (ctx: ExtensionContext) => {
+		if (ctx.mode !== "tui") return false;
+		if (state.stack.length === 0) return false;
+		if (ctx.ui.getEditorText().trim()) return false;
 		const popped = state.stack.pop()!;
 		persist(ctx);
 		ctx.ui.setEditorText(popped);
 		ctx.ui.notify(`Unstashed prompt (${state.stack.length} left)`, "info");
+		return true;
+	};
+
+	// Auto-unstash: right after the prompt is submitted (before the agent
+	// loop starts working), pop the most recent stash back into the editor.
+	pi.on("before_agent_start", async (_event, ctx) => {
+		popIntoEditor(ctx);
+	});
+
+	// before_agent_start only fires when a new run starts. Messages queued
+	// while the agent is streaming (Enter = steer, Opt+Enter = follow-up)
+	// join the active run instead, so they need the input event. The editor
+	// is already cleared by the time input fires on those paths.
+	pi.on("input", async (event, ctx) => {
+		if (event.source !== "interactive") return;
+		if (event.streamingBehavior === undefined) return;
+		popIntoEditor(ctx);
 	});
 
 	// Stash: push current editor text, clear the editor.
