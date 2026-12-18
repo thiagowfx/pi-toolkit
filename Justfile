@@ -23,3 +23,20 @@ dream-run model="":
 [group('dream')]
 dream-log *args:
     @node extensions/dream/log.ts {{ args }}
+
+# Stop a dream run (newest by default): kills the runner process group, so the batch in flight dies too
+[group('dream')]
+dream-stop run="":
+    #!/bin/sh
+    set -eu
+    dir="$HOME/.pi/agent/dream"
+    id="{{ run }}"
+    if [ -z "$id" ]; then id=$(ls "$dir/runs" | sort | tail -1); fi
+    pid=$(cat "$dir/lock" 2>/dev/null || true)
+    if [ -n "$pid" ] && { ! kill -0 "$pid" 2>/dev/null || ! ps -o command= -p "$pid" | grep -q "dream/runs/$id"; }; then pid=""; fi
+    if [ -z "$pid" ]; then pid=$(pgrep -f "dream/runs/$id/run.sh" | head -1 || true); fi
+    if [ -z "$pid" ]; then echo "no live runner for $id"; exit 1; fi
+    pgid=$(ps -o pgid= -p "$pid" | tr -d ' ')
+    kill -TERM -- "-$pgid"
+    rm -f "$dir/lock"
+    echo "stopped dream $id (process group $pgid)"
