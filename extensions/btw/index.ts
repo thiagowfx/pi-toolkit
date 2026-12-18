@@ -1,8 +1,8 @@
 /**
  * btw: ask a side question without touching the conversation.
  *
- *   /btw <question>   answer in a scrollable overlay above the editor
- *   /btw              re-open the last answer
+ *   /btw <question>   answer in a widget above the editor, cleared on your next message
+ *   /btw              show the last answer again
  *
  * The question and the answer never enter the transcript, the session, or
  * the LLM context. The request goes to the cheapest available model with a
@@ -25,7 +25,6 @@ import {
 	Markdown,
 	truncateToWidth,
 	visibleWidth,
-	wrapTextWithAnsi,
 	type Component,
 	type TUI,
 } from "@earendil-works/pi-tui";
@@ -37,9 +36,9 @@ const MAX_ANSWER_CHARS = 20_000;
 // keeps the current state.
 const MAX_CONVERSATION_CHARS = 60_000;
 const CONVERSATION_HEAD_CHARS = 4_000;
-// Overlay size, in percent of the terminal.
-const OVERLAY_WIDTH_PCT = 85;
-const OVERLAY_HEIGHT_PCT = 85;
+// Answers are brief by prompt, but a rambling model must not push the
+// editor off screen. Past this, the widget ends with an ellipsis line.
+const MAX_WIDGET_LINES = 8;
 
 const ICON = "※ ";
 const LABEL = `${ICON}btw: `;
@@ -56,7 +55,6 @@ interface State {
 	sessionActive: boolean;
 	busy: boolean;
 	abortController?: AbortController;
-	lastQuestion: string;
 	lastAnswer: string;
 }
 
@@ -65,7 +63,6 @@ function createState(): State {
 		sessionActive: false,
 		busy: false,
 		abortController: undefined,
-		lastQuestion: "",
 		lastAnswer: "",
 	};
 }
@@ -173,12 +170,7 @@ function sanitizeAnswerText(text: string, maxChars = MAX_ANSWER_CHARS): string {
 	return truncatePrintableText(collapsed, maxChars);
 }
 
-function padToWidth(text: string, width: number): string {
-	const fitted = truncateToWidth(text, width, "…");
-	return fitted + " ".repeat(Math.max(0, width - visibleWidth(fitted)));
-}
-
-// --- Loading widget ----------------------------------------------------------
+// --- Widget ------------------------------------------------------------------
 
 class LoadingLine implements Component {
 	private readonly tui: TUI;
@@ -215,6 +207,51 @@ function showLoadingWidget(ctx: ExtensionContext): void {
 function hideWidget(ctx: ExtensionContext): void {
 	if (!ctx.hasUI) return;
 	ctx.ui.setWidget(WIDGET_KEY, undefined);
+}
+
+// The answer renders as markdown, indented under the label, and clears when
+// the user sends a message. Lines are cached per width; invalidate() drops
+// the cache after a resize.
+class AnswerLines implements Component {
+	private readonly theme: Theme;
+	private readonly answer: string;
+	private cacheWidth = -1;
+	private cacheLines: string[] = [];
+
+	constructor(theme: Theme, answer: string) {
+		this.theme = theme;
+		this.answer = answer;
+	}
+
+	invalidate(): void {
+		this.cacheWidth = -1;
+	}
+
+	render(width: number): string[] {
+		const indent = " ".repeat(visibleWidth(ICON));
+		const contentWidth = Math.max(1, width - indent.length);
+		if (this.cacheWidth !== contentWidth) {
+			this.cacheWidth = contentWidth;
+			this.cacheLines = new Markdown(this.answer, 0, 0, getMarkdownTheme()).render(contentWidth);
+		}
+		let lines = this.cacheLines;
+		let truncated = false;
+		if (lines.length > MAX_WIDGET_LINES) {
+			lines = lines.slice(0, MAX_WIDGET_LINES);
+			truncated = true;
+		}
+		const rendered = lines.map((line, index) => {
+			const prefix = index === 0 ? `${ICON}${this.theme.bold("btw:")} ` : indent;
+			return truncateToWidth(`${prefix}${line}`, width);
+		});
+		if (truncated) rendered.push(truncateToWidth(this.theme.fg("dim", `${indent}…`), width));
+		return rendered;
+	}
+}
+
+function showAnswerWidget(ctx: ExtensionContext, answer: string): void {
+	if (!ctx.hasUI) return;
+	ctx.ui.setWidget(WIDGET_KEY, (_tui, theme) => new AnswerLines(theme, answer));
 }
 
 // --- Model --------------------------------------------------------------------
@@ -259,96 +296,6 @@ function extractText(content: readonly { type: string; text?: string }[]): strin
 
 export default function (pi: ExtensionAPI) {
 	const state = createState();
-	let ui: ExtensionContext["ui"] | undefined;
-	let mode: ExtensionContext["mode"] | undefined;
-	let closeOverlay: (() => void) | undefined;
-
-	const renderAnswer = (
-		theme: Theme,
-		width: number,
-		rows: number,
-		question: string,
-		bodyLines: string[],
-		offset: number,
-	): string[] => {
-		const inner = Math.max(10, width - 4);
-		const border = (text: string) => theme.fg("border", text);
-		const row = (text = "") => `${border("│")} ${padToWidth(text, inner)} ${border("│")}`;
-
-		const title = ` ${ICON}btw `;
-		const top = `╭─${theme.fg("accent", truncateToWidth(title, inner, "…"))}`;
-		const lines = [top + border(`${"─".repeat(Math.max(0, width - 1 - visibleWidth(top)))}╮`)];
-		lines.push(...wrapTextWithAnsi(theme.fg("muted", question), inner).slice(0, 3).map(row));
-		lines.push(border(`├${"─".repeat(width - 2)}┤`));
-
-		const budget = Math.max(3, Math.floor((rows * OVERLAY_HEIGHT_PCT) / 100) - lines.length - 3);
-		const slice = bodyLines.slice(offset, offset + budget);
-		lines.push(...slice.map(row));
-		for (let i = slice.length; i < budget; i++) lines.push(row());
-
-		lines.push(border(`├${"─".repeat(width - 2)}┤`));
-		const position =
-			bodyLines.length > budget ? ` · ${offset + 1}-${Math.min(offset + budget, bodyLines.length)}/${bodyLines.length}` : "";
-		lines.push(row(theme.fg("dim", `esc close · ↑/↓ scroll${position}`)));
-		lines.push(border(`╰${"─".repeat(width - 2)}╯`));
-		return lines;
-	};
-
-	const showAnswer = (question: string, answer: string): void => {
-		if (!ui || mode !== "tui") return;
-		closeOverlay?.();
-		void ui
-			.custom<void>(
-				(t, theme, keybindings, done) => {
-					let offset = 0;
-					let bodyWidth = -1;
-					let bodyLines: string[] = [];
-					let lastBudget = 3;
-					closeOverlay = () => {
-						closeOverlay = undefined;
-						done();
-					};
-					return {
-						render: (width: number) => {
-							const inner = Math.max(10, width - 4);
-							if (bodyWidth !== inner) {
-								bodyWidth = inner;
-								bodyLines = new Markdown(answer, 0, 0, getMarkdownTheme()).render(inner);
-							}
-							const rows = t.terminal.rows;
-							lastBudget = Math.max(3, Math.floor((rows * OVERLAY_HEIGHT_PCT) / 100) - 8);
-							offset = Math.max(0, Math.min(offset, bodyLines.length - lastBudget));
-							return renderAnswer(theme, width, rows, question, bodyLines, offset);
-						},
-						handleInput: (data: string) => {
-							if (keybindings.matches(data, "tui.select.cancel") || data === "q") {
-								closeOverlay?.();
-								return;
-							}
-							const page = lastBudget;
-							if (data === "\x1b[A" || data === "k") offset -= 1;
-							else if (data === "\x1b[B" || data === "j") offset += 1;
-							else if (data === "\x1b[5~") offset -= page;
-							else if (data === "\x1b[6~") offset += page;
-							else if (data === "g") offset = 0;
-							else if (data === "G") offset = bodyLines.length;
-							else return;
-							t.requestRender();
-						},
-						invalidate: () => {
-							bodyWidth = -1;
-						},
-					};
-				},
-				{
-					overlay: true,
-					overlayOptions: { anchor: "center", width: `${OVERLAY_WIDTH_PCT}%`, maxHeight: `${OVERLAY_HEIGHT_PCT}%` },
-				},
-			)
-			.finally(() => {
-				closeOverlay = undefined;
-			});
-	};
 
 	const ask = async (question: string, ctx: ExtensionContext): Promise<void> => {
 		if (state.busy) {
@@ -410,9 +357,8 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify("btw: model returned an empty answer", "warning");
 				return;
 			}
-			state.lastQuestion = question;
 			state.lastAnswer = answer;
-			showAnswer(question, answer);
+			showAnswerWidget(ctx, answer);
 		} catch (error) {
 			if (!state.sessionActive || controller.signal.aborted) return;
 			hideWidget(ctx);
@@ -425,30 +371,32 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("btw", {
-		description: "Ask a side question; the answer shows in an overlay and never enters the conversation",
+		description: "Ask a side question; the answer shows above the editor and never enters the conversation",
 		handler: async (args, ctx) => {
 			const question = args.trim();
 			if (!question) {
 				if (state.lastAnswer) {
-					showAnswer(state.lastQuestion, state.lastAnswer);
+					showAnswerWidget(ctx, state.lastAnswer);
 				} else {
 					ctx.ui.notify("usage: /btw <question>", "info");
 				}
 				return;
 			}
-			closeOverlay?.();
 			await ask(question, ctx);
 		},
 	});
 
+	pi.on("input", (event, ctx) => {
+		if (event.source === "extension") return { action: "continue" as const };
+		if (!/^\/btw(?:\s|$)/u.test(event.text.trimStart())) hideWidget(ctx);
+		return { action: "continue" as const };
+	});
+
 	pi.on("session_start", (_event, ctx) => {
 		state.sessionActive = true;
-		state.lastQuestion = "";
 		state.lastAnswer = "";
 		state.abortController?.abort();
 		state.abortController = undefined;
-		ui = ctx.hasUI ? ctx.ui : undefined;
-		mode = ctx.mode;
 		hideWidget(ctx);
 	});
 
@@ -456,7 +404,6 @@ export default function (pi: ExtensionAPI) {
 		state.sessionActive = false;
 		state.abortController?.abort();
 		state.abortController = undefined;
-		closeOverlay?.();
 		hideWidget(ctx);
 	});
 }
