@@ -51,10 +51,23 @@ const MAX_RUNNING = 8;
 const MAX_OUTPUT_CHARS = 50_000;
 const COLLAPSED_LINES = 12;
 
+// Names are `<animal>-<id>`, like Docker's container names: easy to say and
+// tell apart, and the id keeps them unique.
+const NAMES = [
+	"badger", "bat", "bee", "bison", "cobra", "crab", "crane", "deer", "dingo", "dove",
+	"duck", "eagle", "elk", "falcon", "ferret", "finch", "frog", "gecko", "goat", "hare",
+	"hawk", "heron", "ibis", "jackal", "kiwi", "koala", "lark", "lemur", "llama", "lynx",
+	"mink", "mole", "moose", "moth", "newt", "ocelot", "orca", "otter", "owl", "panda",
+	"pike", "puma", "quail", "raven", "robin", "seal", "shrew", "sloth", "squid", "stork",
+	"swan", "tapir", "tern", "tiger", "toad", "trout", "viper", "walrus", "whale", "wolf",
+	"wombat", "yak", "zebra",
+];
+
 type Status = "running" | "completed" | "failed" | "stopped";
 
 interface Run {
 	id: number;
+	name: string;
 	task: string;
 	cwd: string;
 	model?: string;
@@ -76,6 +89,8 @@ interface Run {
 
 interface ResultDetails {
 	id: number;
+	/** Absent in results saved before runs had names. */
+	name?: string;
 	task: string;
 	status: Status;
 	elapsedMs: number;
@@ -165,6 +180,13 @@ export default function (pi: ExtensionAPI) {
 
 	const running = () => runs.filter((r) => r.status === "running");
 
+	const pickName = (id: number): string => {
+		const used = new Set(runs.map((r) => r.name.replace(/-\d+$/, "")));
+		const free = NAMES.filter((word) => !used.has(word));
+		const pool = free.length > 0 ? free : NAMES;
+		return `${pool[Math.floor(Math.random() * pool.length)]}-${id}`;
+	};
+
 	// Sticky widget above the editor, like the todo list: registered once while
 	// any child runs, repainted via requestRender(), removed when none run.
 	let tui: TUI | undefined;
@@ -186,7 +208,7 @@ export default function (pi: ExtensionAPI) {
 		const lines = [fit(theme.fg("accent", `● Subagents (${list.length} running)`))];
 		shown.forEach((run, i) => {
 			const branch = i === shown.length - 1 && hidden === 0 ? "└─" : "├─";
-			const head = `${theme.fg("accent", `#${run.id}`)} ${run.activity} ${theme.fg("dim", formatElapsed(now - run.startedAt))}`;
+			const head = `${theme.fg("accent", run.name)} ${run.activity} ${theme.fg("dim", formatElapsed(now - run.startedAt))}`;
 			lines.push(fit(`${theme.fg("dim", branch)} ${head} ${theme.fg("muted", `— ${oneLine(run.task, width)}`)}`));
 		});
 		if (hidden > 0) lines.push(fit(theme.fg("dim", `└─ +${hidden} more (/subagents)`)));
@@ -253,7 +275,7 @@ export default function (pi: ExtensionAPI) {
 		const wrap = (text: string) => wrapTextWithAnsi(text, inner);
 
 		const elapsed = (run.endedAt ?? Date.now()) - run.startedAt;
-		const title = ` ${statusIcon(run.status)} subagent #${run.id} · ${summary(run, elapsed)} `;
+		const title = ` ${statusIcon(run.status)} subagent ${run.name} · ${summary(run, elapsed)} `;
 		const top = `╭─${theme.fg("accent", truncateToWidth(title, inner, "…"))}`;
 		const lines = [top + border(`${"─".repeat(Math.max(0, width - 1 - visibleWidth(top)))}╮`)];
 		lines.push(...wrap(theme.fg("muted", run.task)).slice(0, 3).map(row));
@@ -326,7 +348,7 @@ export default function (pi: ExtensionAPI) {
 			output = `${output.slice(0, MAX_OUTPUT_CHARS)}\n\n[output truncated; full transcript in the child session]`;
 		}
 		const lines = [
-			`Subagent #${run.id} ${summary(run, elapsedMs)}.`,
+			`Subagent ${run.name} ${summary(run, elapsedMs)}.`,
 			`Task: ${run.task}`,
 		];
 		if (run.sessionId) lines.push(`Transcript: pi --session ${run.sessionId}`);
@@ -334,6 +356,7 @@ export default function (pi: ExtensionAPI) {
 		lines.push("", output);
 		const details: ResultDetails = {
 			id: run.id,
+			name: run.name,
 			task: run.task,
 			status: run.status,
 			elapsedMs,
@@ -351,7 +374,9 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	const start = (task: string, ctx: ExtensionContext, model?: string): Run => {
-		const args = ["--mode", "json", "-p", "--name", `subagent: ${oneLine(task, 60)}`];
+		const id = nextId++;
+		const name = pickName(id);
+		const args = ["--mode", "json", "-p", "--name", `subagent ${name}: ${oneLine(task, 60)}`];
 		const inherited = ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined;
 		const effectiveModel = model ?? inherited;
 		if (effectiveModel) args.push("--model", effectiveModel);
@@ -359,7 +384,8 @@ export default function (pi: ExtensionAPI) {
 		args.push("--", `Task: ${task}`);
 
 		const run: Run = {
-			id: nextId++,
+			id,
+			name,
 			task,
 			cwd: ctx.cwd,
 			model: effectiveModel,
@@ -426,7 +452,7 @@ export default function (pi: ExtensionAPI) {
 					provider: message.provider,
 					model: message.model,
 					usage: message.usage,
-					note: `#${run.id}`,
+					note: run.name,
 				});
 			}
 		};
@@ -507,7 +533,7 @@ export default function (pi: ExtensionAPI) {
 		const color = d.status === "completed" ? "success" : "error";
 		box.addChild(
 			new Text(
-				`${theme.fg(color, statusIcon(d.status))} ${theme.fg("accent", `subagent #${d.id}`)} ${theme.fg("dim", summary(d, d.elapsedMs))}`,
+				`${theme.fg(color, statusIcon(d.status))} ${theme.fg("accent", `subagent ${d.name ?? `#${d.id}`}`)} ${theme.fg("dim", summary(d, d.elapsedMs))}`,
 			),
 		);
 		box.addChild(new Text(theme.fg("muted", expanded ? d.task : oneLine(d.task, 120))));
@@ -551,7 +577,7 @@ export default function (pi: ExtensionAPI) {
 				content: [
 					{
 						type: "text",
-						text: `Started subagent #${run.id} in the background${run.model ? ` (${run.model})` : ""}. Its result arrives as a message when it finishes.`,
+						text: `Started subagent ${run.name} in the background${run.model ? ` (${run.model})` : ""}. Its result arrives as a message when it finishes.`,
 					},
 				],
 				details: { id: run.id },
@@ -572,7 +598,7 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			const run = start(task, ctx);
-			ctx.ui.notify(`Started subagent #${run.id}`, "info");
+			ctx.ui.notify(`Started subagent ${run.name}`, "info");
 		},
 	});
 
@@ -585,7 +611,7 @@ export default function (pi: ExtensionAPI) {
 			}
 			const now = Date.now();
 			const labels = [...runs].reverse().map((r) => {
-				const label = `${statusIcon(r.status)} #${r.id} ${summary(r, (r.endedAt ?? now) - r.startedAt)} — ${oneLine(r.task, 60)}`;
+				const label = `${statusIcon(r.status)} ${r.name} ${summary(r, (r.endedAt ?? now) - r.startedAt)} — ${oneLine(r.task, 60)}`;
 				return { label, run: r };
 			});
 			const choice = await ctx.ui.select(
@@ -597,7 +623,7 @@ export default function (pi: ExtensionAPI) {
 			if (ctx.mode === "tui") {
 				peek(run);
 			} else if (run.status === "running") {
-				if (await ctx.ui.confirm(`Stop subagent #${run.id}?`, oneLine(run.task, 200))) stop(run);
+				if (await ctx.ui.confirm(`Stop subagent ${run.name}?`, oneLine(run.task, 200))) stop(run);
 			} else if (run.sessionId) {
 				ctx.ui.notify(`Transcript: pi --session ${run.sessionId}`, "info");
 			}
