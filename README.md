@@ -160,6 +160,7 @@ A task list for the model.
 
 ## Prompts
 
+- `/btw` — answer a side question briefly, then return to the current task.
 - `/c` — commit files changed in this turn without pushing.
 - `/cp` — commit files changed in this turn and push.
 - `/p` — push committed changes.
