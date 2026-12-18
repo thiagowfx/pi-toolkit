@@ -20,6 +20,7 @@
       "./extensions/scheduled-send/index.ts",
       "./extensions/session-id/index.ts",
       "./extensions/session-recap/index.ts",
+      "./extensions/subagent/index.ts",
       "./extensions/titlebar-spinner/index.ts"
     ],
     "prompts": [
