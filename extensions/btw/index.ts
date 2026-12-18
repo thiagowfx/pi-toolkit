@@ -7,8 +7,10 @@
  * The question and the answer never enter the transcript, the session, or
  * the LLM context. The request goes to the cheapest available model with a
  * fresh session ID (the same rules as session-recap), so it never touches
- * the conversation's continuation state or prompt cache. The session context
- * rides along read-only, so questions about the current work still land.
+ * the conversation's continuation state or prompt cache. When that model
+ * fails after its provider retries are exhausted, one fallback attempt runs
+ * with the next-cheapest model. The session context rides along read-only,
+ * so questions about the current work still land.
  */
 
 import { uuidv7, type Api, type Model } from "@earendil-works/pi-ai";
@@ -281,14 +283,28 @@ function isGoogleModel(model: Model<Api>): boolean {
 	return /google|gemini/i.test(model.provider);
 }
 
-function cheapestAvailableModel(ctx: ExtensionContext): Model<Api> | undefined {
-	const available = ctx.modelRegistry.getAvailable();
-	if (available.length === 0) return ctx.model;
-	return available.reduce((cheapest, m) => {
+function cheapestOf(models: Model<Api>[]): Model<Api> {
+	return models.reduce((cheapest, m) => {
 		if (m.cost.input !== cheapest.cost.input) return m.cost.input < cheapest.cost.input ? m : cheapest;
 		if (isGoogleModel(m) !== isGoogleModel(cheapest)) return isGoogleModel(m) ? cheapest : m;
 		return m.cost.output < cheapest.cost.output ? m : cheapest;
 	});
+}
+
+function cheapestAvailableModel(ctx: ExtensionContext): Model<Api> | undefined {
+	const available = ctx.modelRegistry.getAvailable();
+	if (available.length === 0) return ctx.model;
+	return cheapestOf(available);
+}
+
+// A single-provider outage must not break side questions: when the cheapest
+// model fails, one fallback attempt runs with the next-cheapest model.
+function fallbackModel(ctx: ExtensionContext, exclude: Model<Api>): Model<Api> | undefined {
+	const available = ctx.modelRegistry
+		.getAvailable()
+		.filter((m) => m.provider !== exclude.provider || m.id !== exclude.id);
+	if (available.length === 0) return undefined;
+	return cheapestOf(available);
 }
 
 function capConversation(text: string): string {
@@ -334,17 +350,21 @@ export default function (pi: ExtensionAPI) {
 
 		const controller = new AbortController();
 		state.abortController = controller;
-		const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
 		showLoadingWidget(ctx);
 
-		try {
-			const conversation = buildConversationText(ctx);
-			const text = conversation.trim()
-				? `## Question\n${question}\n\n## Current Session Context\n${conversation}`
-				: question;
-			const response = await ctx.modelRegistry
+		const fallback = fallbackModel(ctx, model);
+		const candidates = fallback ? [model, fallback] : [model];
+
+		const conversation = buildConversationText(ctx);
+		const text = conversation.trim()
+			? `## Question\n${question}\n\n## Current Session Context\n${conversation}`
+			: question;
+
+		const attempt = (m: Model<Api>) => {
+			const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+			return ctx.modelRegistry
 				.streamSimple(
-					model,
+					m,
 					{
 						systemPrompt: SYSTEM_PROMPT,
 						messages: [{ role: "user", content: [{ type: "text", text }], timestamp: Date.now() }],
@@ -362,14 +382,40 @@ export default function (pi: ExtensionAPI) {
 					},
 				)
 				.result();
+		};
 
-			if (!state.sessionActive || controller.signal.aborted) return;
+		let response: Awaited<ReturnType<typeof attempt>> | undefined;
+		let failedModel: Model<Api> | undefined;
+		let lastError: string | undefined;
 
-			// Provider/auth failures resolve with stopReason "error" rather than throwing.
-			if (response.stopReason === "error" || response.stopReason === "aborted") {
+		try {
+			for (const candidate of candidates) {
+				try {
+					response = await attempt(candidate);
+				} catch (error) {
+					if (!state.sessionActive || controller.signal.aborted) return;
+					failedModel = candidate;
+					lastError = error instanceof Error ? error.message : String(error);
+					response = undefined;
+					continue;
+				}
+
+				if (!state.sessionActive || controller.signal.aborted) return;
+
+				// Provider/auth failures resolve with stopReason "error" rather than throwing.
+				if (response.stopReason === "error" || response.stopReason === "aborted") {
+					failedModel = candidate;
+					lastError = response.errorMessage ?? `request ${response.stopReason}`;
+					response = undefined;
+					continue;
+				}
+				break;
+			}
+
+			if (!response) {
 				hideWidget(ctx);
 				ctx.ui.notify(
-					`btw: ${response.errorMessage ?? `request ${response.stopReason}`} (${model.provider}/${model.id})`,
+					`btw: ${lastError ?? "request failed"} (${failedModel?.provider}/${failedModel?.id})`,
 					"error",
 				);
 				return;
