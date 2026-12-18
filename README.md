@@ -14,6 +14,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `double-paste` | Second paste expands collapsed `[paste #N]` markers inline | `paste again to expand` hint |
 | `dream` | Weekly: starts the `dream` skill headless in the background to consolidate an Obsidian agent journal | `dreaming` while a run is active |
 | `goal` | `/goal <condition>`: keeps the agent working until a model judges the condition met | `◎ goal <elapsed>` |
+| `loop-guard` | Detects tool-call cycles, read thrash, repeated errors, and repeated prose; warns the model, then blocks the call | none |
 | `persistent-pty` | `pty_session` tool: stateful interactive PTY sessions (shell/REPL/SSH) that survive across turns | `PTY: N active` |
 
 | `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
@@ -142,6 +143,27 @@ Keeps the agent working until a condition holds, like Claude Code's
   print to stderr.
 - Not ported: Claude Code's deferral while background work runs, and its
   idle check-ins.
+
+### loop-guard
+
+Catches an agent that repeats itself without progress. Forked from the
+Loop & Chant Guard module of chenglong-liu/pi-toolkit.
+
+- **Tool cycles:** the same call, or a cycle of up to 8 calls (`A B A B`,
+  `A B C A B C`), compared by tool name and canonical arguments.
+- **Read thrash:** `read`, `grep`, `find`, or `ls` repeats the same query or
+  the same file lines with no mutating call in between.
+- **Error stagnation:** a tool fails with the same error again, even with
+  small argument changes.
+- **Chant loops:** a 50-char piece of assistant text or thinking repeats 10+
+  times. The next model call gets a warning message.
+- Tiers by repeat count: warning and elevated append a loop report to the
+  tool result, critical also notifies, blocked blocks the call. With a UI, a
+  dialog can allow one more attempt.
+- `/loop-guard` shows the preset and the recent calls.
+  `/loop-guard-preset <balanced|strict|relaxed|off>` sets the thresholds:
+  balanced `3/4/6/8x`, strict `2/3/4/5x`, relaxed `4/6/8/12x`. The preset
+  is stored in the session.
 
 ### subagent
 
