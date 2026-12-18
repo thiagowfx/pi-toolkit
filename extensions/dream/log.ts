@@ -153,7 +153,7 @@ function show(step: Step, entry: Entry): void {
 	const t = dim(clock(at));
 	const msg = entry.message;
 	if (entry.type !== "message" || !msg) return;
-	step.lastEvent = Date.now();
+	step.lastEvent = Math.max(step.lastEvent, at);
 	step.lastQuiet = 0;
 	if (msg.role === "assistant") {
 		step.turns++;
