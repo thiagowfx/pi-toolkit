@@ -420,6 +420,10 @@ async function generateRecap(
 
 	if (options.manual) showLoadingWidget(ctx);
 
+	// Provider retries follow the session's retry settings instead of a
+	// hardcoded value, so recaps behave like any other pi request.
+	const providerRetry = ctx.getSettings().retry?.provider;
+
 	const runId = state.runId;
 	state.abortController?.abort();
 	const controller = new AbortController();
@@ -443,7 +447,8 @@ async function generateRecap(
 				{
 					reasoning: "low",
 					maxTokens: 1024,
-					maxRetries: 0,
+					maxRetries: providerRetry?.maxRetries,
+					maxRetryDelayMs: providerRetry?.maxRetryDelayMs,
 					cacheRetention: "none",
 					disableContinuation: true,
 					sessionId: uuidv7(),
