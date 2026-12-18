@@ -42,6 +42,9 @@ const MESSAGE_TYPE = "subagent-result";
 const WIDGET_KEY = "subagent";
 const MAX_WIDGET_ROWS = 6;
 const MAX_LOG_LINES = 500;
+// Peek overlay size, in percent of the terminal.
+const PEEK_WIDTH_PCT = 95;
+const PEEK_HEIGHT_PCT = 90;
 const MAX_RUNNING = 8;
 const MAX_OUTPUT_CHARS = 50_000;
 const COLLAPSED_LINES = 12;
@@ -261,12 +264,12 @@ export default function (pi: ExtensionAPI) {
 		const keys = run.status !== "running" ? "esc close" : armedStop ? "s again to stop · esc close" : "s stop · esc close";
 		footer.push(theme.fg(armedStop ? "warning" : "dim", keys));
 
-		// The overlay takes at most 80% of the terminal; the log gets what is left.
-		const budget = Math.max(3, Math.floor(rows * 0.8) - lines.length - footer.length - 2);
+		// The log fills what the overlay height leaves after header and footer.
+		const budget = Math.max(3, Math.floor((rows * PEEK_HEIGHT_PCT) / 100) - lines.length - footer.length - 2);
 		const body = run.log.length > 0 ? run.log.flatMap(wrap) : [theme.fg("dim", "(no activity yet)")];
 		const tail = body.slice(-budget);
 		lines.push(...tail.map(row));
-		for (let i = tail.length; i < Math.min(budget, 3); i++) lines.push(row());
+		for (let i = tail.length; i < budget; i++) lines.push(row());
 
 		lines.push(border(`├${"─".repeat(width - 2)}┤`));
 		lines.push(...footer.map(row));
@@ -305,7 +308,10 @@ export default function (pi: ExtensionAPI) {
 						dispose: cleanup,
 					};
 				},
-				{ overlay: true, overlayOptions: { anchor: "center", width: "80%", maxHeight: "80%" } },
+				{
+					overlay: true,
+					overlayOptions: { anchor: "center", width: `${PEEK_WIDTH_PCT}%`, maxHeight: `${PEEK_HEIGHT_PCT}%` },
+				},
 			)
 			.finally(cleanup);
 	};
