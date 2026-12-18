@@ -29,4 +29,4 @@ export npm_config_cache="$PWD/node_modules/.npmcache"
 npx -y -p typescript@5.9.3 tsc --noEmit --strict \
 	--module nodenext --moduleResolution nodenext \
 	--target es2023 --lib es2023 --skipLibCheck \
-	extensions/*/index.ts
+	extensions/*/*.ts
