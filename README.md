@@ -77,7 +77,11 @@ the main session.
   child runs. One row per child: id, current activity (`starting`,
   `thinking`, or the tool with its command or file name), elapsed time, and
   task. It updates every second and goes away when no child runs.
-- **Manage:** `/subagents` lists runs; pick a running one to stop it.
+- **Peek:** click a widget row (fullscreen TUI), or pick a run in
+  `/subagents`, to open a live overlay: the child's tool calls, the last
+  lines of each tool output, and its replies. `s` twice stops a running
+  child; `Esc` closes. A stopped child's result joins the context without
+  starting a turn.
 - **Transcript:** each child saves its session, named `subagent: <task>`.
   Open it with `pi --session <id>` (the id is in the result message).
 - The child uses the current model and thinking level, unless the tool call
