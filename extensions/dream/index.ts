@@ -13,9 +13,11 @@
  *   With no report yet nothing starts automatically; `/dream-run` starts the first one.
  * - Config: `~/.pi/agent/dream/config.json`, e.g. `{"vault": "~/Documents/Notes",
  *   "agentsDir": "journal", "model": "provider/id", "thinking": "high"}`. `vault` and
- *   `agentsDir` are required; without them the extension stays inactive. Without `model`,
- *   runs use the model of the session that starts them. `thinking` defaults to that
- *   session's thinking level.
+ *   `agentsDir` are required; without them the extension stays inactive. A config file
+ *   that exists but is broken (invalid JSON, missing keys, an unknown thinking level, or
+ *   paths that do not exist) warns on session start and in every `/dream` command.
+ *   Without `model`, runs use the model of the session that starts them. `thinking`
+ *   defaults to that session's thinking level.
  * - Run state (plan, batches, logs, lock) lives under `~/.pi/agent/dream/`, not in the vault.
  * - A run that stops before writing "end" is unfinished: the next `/dream-run` resumes it
  *   instead of planning a new one. The runner skips batches with "exit 0" in status.log.
@@ -171,20 +173,35 @@ function readdir(dir: string): string[] {
 	}
 }
 
-function loadConfig(): Config | undefined {
+function loadConfig(): { cfg?: Config; error?: string } {
+	let text: string;
 	try {
-		const raw = JSON.parse(readFileSync(CONFIG_FILE, "utf8")) as Partial<Config>;
-		if (typeof raw.vault !== "string" || !raw.vault) return undefined;
-		if (typeof raw.agentsDir !== "string" || !raw.agentsDir) return undefined;
-		return {
-			vault: raw.vault.replace(/^~(?=\/|$)/, homedir()),
+		text = readFileSync(CONFIG_FILE, "utf8");
+	} catch {
+		// No config file: the extension stays inactive and silent.
+		return {};
+	}
+	let raw: Partial<Config>;
+	try {
+		raw = JSON.parse(text) as Partial<Config>;
+	} catch {
+		return { error: `${CONFIG_FILE} is not valid JSON` };
+	}
+	if (typeof raw.vault !== "string" || !raw.vault) return { error: `${CONFIG_FILE} needs "vault": "<path to the vault>"` };
+	if (typeof raw.agentsDir !== "string" || !raw.agentsDir) return { error: `${CONFIG_FILE} needs "agentsDir": "<journal dir>"` };
+	if (raw.thinking !== undefined && (typeof raw.thinking !== "string" || !THINKING_LEVELS.has(raw.thinking)))
+		return { error: `${CONFIG_FILE}: "thinking" must be one of ${[...THINKING_LEVELS].join(", ")}` };
+	const vault = raw.vault.replace(/^~(?=\/|$)/, homedir());
+	if (!existsSync(vault)) return { error: `${CONFIG_FILE}: vault ${vault} does not exist` };
+	if (!existsSync(join(vault, raw.agentsDir))) return { error: `${CONFIG_FILE}: ${join(vault, raw.agentsDir)} does not exist` };
+	return {
+		cfg: {
+			vault,
 			agentsDir: raw.agentsDir,
 			model: typeof raw.model === "string" && raw.model ? raw.model : undefined,
-			thinking: typeof raw.thinking === "string" && THINKING_LEVELS.has(raw.thinking) ? raw.thinking : undefined,
-		};
-	} catch {
-		return undefined;
-	}
+			thinking: raw.thinking,
+		},
+	};
 }
 
 function lastDream(cfg: Config): Date | undefined {
@@ -477,8 +494,13 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
-		const cfg = loadConfig();
-		if (!cfg || !ctx.hasUI) return;
+		if (!ctx.hasUI) return;
+		const { cfg, error } = loadConfig();
+		if (error) {
+			ctx.ui.notify(`dream: ${error}`, "warning");
+			return;
+		}
+		if (!cfg) return;
 		const now = new Date();
 		const g = gate(now, lastDream(cfg));
 		const attempt = lastAttempt();
@@ -492,10 +514,13 @@ export default function (pi: ExtensionAPI) {
 	const withConfig =
 		(run: (cfg: Config, now: Date, ctx: ExtensionContext) => string) =>
 		async (_args: string, ctx: ExtensionContext) => {
-			const cfg = loadConfig();
+			const { cfg, error } = loadConfig();
 			const [text, level] = cfg
 				? [run(cfg, new Date(), ctx), "info" as const]
-				: [`dream is inactive: create ${CONFIG_FILE} with {"vault": "<path>", "agentsDir": "<journal dir>"}`, "warning" as const];
+				: [
+						`dream is inactive: ${error ?? `create ${CONFIG_FILE} with {"vault": "<path>", "agentsDir": "<journal dir>"}`}`,
+						"warning" as const,
+					];
 			// notify is a no-op in print mode (`pi -p /dream`, the Justfile recipes); pi routes stdout to stderr there.
 			if (ctx.hasUI) ctx.ui.notify(text, level);
 			else console.error(text);

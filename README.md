@@ -208,7 +208,9 @@ consolidation pass over an Obsidian agent journal.
   required; without them the extension does nothing. An optional
   `"model": "provider/id"` pins the model; without it, runs use the model of
   the session that starts them. `"thinking"` defaults to that session's
-  thinking level.
+  thinking level. A config file that exists but is broken (invalid JSON,
+  missing keys, unknown `"thinking"`, paths that do not exist) warns on
+  session start and in every command.
 - **When:** checked on session start in interactive sessions. Due Friday to
   Sunday when no dream ran since the most recent Friday, or any day when the
   last dream is more than 9 days old. The newest
