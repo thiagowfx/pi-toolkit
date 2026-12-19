@@ -61,13 +61,20 @@ function update(ctx: ExtensionContext, running: string | undefined): void {
 
 export default function (pi: ExtensionAPI) {
   const running = runningVersion();
-  // A fresh process runs the launcher's version, so the first check can wait.
-  let lastCheck = Date.now();
+  let lastCheck = 0;
 
-  // Updates are rare: check at most hourly, piggybacking on agent runs.
-  pi.on("agent_settled", async (_event, ctx) => {
-    if (Date.now() - lastCheck < RECHECK_AFTER_MS) return;
+  const check = (ctx: ExtensionContext) => {
     lastCheck = Date.now();
     update(ctx, running);
+  };
+
+  // The check is cheap. Run it at session start so a /reload does not clear
+  // the warning while the skew persists.
+  pi.on("session_start", async (_event, ctx) => check(ctx));
+
+  // Updates are rare: recheck at most hourly, piggybacking on agent runs.
+  pi.on("agent_settled", async (_event, ctx) => {
+    if (Date.now() - lastCheck < RECHECK_AFTER_MS) return;
+    check(ctx);
   });
 }
