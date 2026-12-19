@@ -69,7 +69,7 @@ const VERBS = [
 	"Wrangling",
 ];
 
-const ROTATE_MS = 4000;
+const ROTATE_MS = 7_000;
 
 function randomPastel() {
 	// Random hue, fixed pastel saturation/lightness.
