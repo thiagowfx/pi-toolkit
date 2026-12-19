@@ -12,9 +12,10 @@
  * - The newest `<agents>/reports/<YYYY-MM>/<YYYY-MM-DD HHMM> - dream.md` marks the last run.
  *   With no report yet nothing starts automatically; `/dream-run` starts the first one.
  * - Config: `~/.pi/agent/dream/config.json`, e.g. `{"vault": "~/Documents/Notes",
- *   "agentsDir": "98 agents", "model": "provider/id", "thinking": "high"}`. Without it the
- *   extension stays inactive. Without `model`, runs use the model of the session that starts
- *   them. `thinking` defaults to that session's thinking level.
+ *   "agentsDir": "journal", "model": "provider/id", "thinking": "high"}`. `vault` and
+ *   `agentsDir` are required; without them the extension stays inactive. Without `model`,
+ *   runs use the model of the session that starts them. `thinking` defaults to that
+ *   session's thinking level.
  * - Run state (plan, batches, logs, lock) lives under `~/.pi/agent/dream/`, not in the vault.
  * - A run that stops before writing "end" is unfinished: the next `/dream-run` resumes it
  *   instead of planning a new one. The runner skips batches with "exit 0" in status.log.
@@ -114,6 +115,7 @@ log "end"
 
 interface Config {
 	vault: string;
+	/** Journal directory inside the vault, e.g. "98 agents". */
 	agentsDir: string;
 	/** `provider/id`; unset means the model of the session that starts the run. */
 	model?: string;
@@ -173,9 +175,10 @@ function loadConfig(): Config | undefined {
 	try {
 		const raw = JSON.parse(readFileSync(CONFIG_FILE, "utf8")) as Partial<Config>;
 		if (typeof raw.vault !== "string" || !raw.vault) return undefined;
+		if (typeof raw.agentsDir !== "string" || !raw.agentsDir) return undefined;
 		return {
 			vault: raw.vault.replace(/^~(?=\/|$)/, homedir()),
-			agentsDir: typeof raw.agentsDir === "string" && raw.agentsDir ? raw.agentsDir : "98 agents",
+			agentsDir: raw.agentsDir,
 			model: typeof raw.model === "string" && raw.model ? raw.model : undefined,
 			thinking: typeof raw.thinking === "string" && THINKING_LEVELS.has(raw.thinking) ? raw.thinking : undefined,
 		};
@@ -492,7 +495,7 @@ export default function (pi: ExtensionAPI) {
 			const cfg = loadConfig();
 			const [text, level] = cfg
 				? [run(cfg, new Date(), ctx), "info" as const]
-				: [`dream is inactive: create ${CONFIG_FILE} with {"vault": "<path>"}`, "warning" as const];
+				: [`dream is inactive: create ${CONFIG_FILE} with {"vault": "<path>", "agentsDir": "<journal dir>"}`, "warning" as const];
 			// notify is a no-op in print mode (`pi -p /dream`, the Justfile recipes); pi routes stdout to stderr there.
 			if (ctx.hasUI) ctx.ui.notify(text, level);
 			else console.error(text);
