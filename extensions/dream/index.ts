@@ -12,9 +12,9 @@
  * - The newest `<agents>/reports/<YYYY-MM>/<YYYY-MM-DD HHMM> - dream.md` marks the last run.
  *   With no report yet nothing starts automatically; `/dream-run` starts the first one.
  * - Config: `~/.pi/agent/dream/config.json`, e.g. `{"vault": "~/Documents/Notes",
- *   "agentsDir": "98 agents", "model": "provider/id", "thinking": "max"}`. Without it the
+ *   "agentsDir": "98 agents", "model": "provider/id", "thinking": "high"}`. Without it the
  *   extension stays inactive. Without `model`, runs use the model of the session that starts
- *   them. `thinking` defaults to `max`; pi clamps it to what the model supports.
+ *   them. `thinking` defaults to that session's thinking level.
  * - Run state (plan, batches, logs, lock) lives under `~/.pi/agent/dream/`, not in the vault.
  * - A run that stops before writing "end" is unfinished: the next `/dream-run` resumes it
  *   instead of planning a new one. The runner skips batches with "exit 0" in status.log.
@@ -54,8 +54,6 @@ const REPORT_NAME = /^(\d{4})-(\d{2})-(\d{2}) (\d{2})(\d{2}) - dream\.md$/;
 const RUN_ID = /^(\d{4})-(\d{2})-(\d{2})-(\d{2})(\d{2})$/;
 const NO_TOPIC = "(no topic)";
 const THINKING_LEVELS = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-// Consolidation is rare and judgment-heavy, so it gets the most reasoning the model offers.
-const DEFAULT_THINKING = "max";
 
 // Child pi processes must not inherit the herdr pane: the runner outlives it.
 const DROPPED_ENV = /^HC_/;
@@ -119,7 +117,8 @@ interface Config {
 	agentsDir: string;
 	/** `provider/id`; unset means the model of the session that starts the run. */
 	model?: string;
-	thinking: string;
+	/** Unset means the thinking level of the session that starts the run. */
+	thinking?: string;
 }
 
 interface Model {
@@ -178,7 +177,7 @@ function loadConfig(): Config | undefined {
 			vault: raw.vault.replace(/^~(?=\/|$)/, homedir()),
 			agentsDir: typeof raw.agentsDir === "string" && raw.agentsDir ? raw.agentsDir : "98 agents",
 			model: typeof raw.model === "string" && raw.model ? raw.model : undefined,
-			thinking: typeof raw.thinking === "string" && THINKING_LEVELS.has(raw.thinking) ? raw.thinking : DEFAULT_THINKING,
+			thinking: typeof raw.thinking === "string" && THINKING_LEVELS.has(raw.thinking) ? raw.thinking : undefined,
 		};
 	} catch {
 		return undefined;
@@ -471,7 +470,7 @@ export default function (pi: ExtensionAPI) {
 
 	const modelFor = (cfg: Config, ctx: ExtensionContext): Model => ({
 		model: cfg.model ?? (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined),
-		thinking: cfg.thinking,
+		thinking: cfg.thinking ?? pi.getThinkingLevel(),
 	});
 
 	pi.on("session_start", async (_event, ctx) => {

@@ -207,7 +207,7 @@ consolidation pass over an Obsidian agent journal.
   `{"vault": "~/Documents/Notes", "agentsDir": "98 agents"}`. Without it
   the extension does nothing. An optional `"model": "provider/id"` pins the
   model; without it, runs use the model of the session that starts them.
-  `"thinking"` defaults to `max`; pi clamps it to what the model supports.
+  `"thinking"` defaults to that session's thinking level.
 - **When:** checked on session start in interactive sessions. Due Friday to
   Sunday when no dream ran since the most recent Friday, or any day when the
   last dream is more than 9 days old. The newest
