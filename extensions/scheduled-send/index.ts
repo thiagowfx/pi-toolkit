@@ -104,6 +104,7 @@ function isStateEntry(entry: SessionEntry): entry is SessionEntry & { data: Pers
 export default function (pi: ExtensionAPI) {
 	const pending: PendingSend[] = [];
 	let ticker: ReturnType<typeof setInterval> | undefined;
+	let grace: ReturnType<typeof setTimeout> | undefined;
 
 	// Program status (OSC 7501, https://www.superlogical.com/rex/docs/build/program-status).
 	// Pi reports it and offers extensions no way to hold it at `working`, so we wrap the
@@ -165,7 +166,16 @@ export default function (pi: ExtensionAPI) {
 		rebuild(ctx);
 	});
 
+	// The timers hold this instance's ctx, which is stale after /reload, /new,
+	// /resume, and /fork; a stale ctx throws, and pi exits on the uncaught error.
+	// The persisted entries stay, so the next instance re-arms the sends.
 	pi.on("session_shutdown", async () => {
+		for (const p of pending) clearTimeout(p.timer);
+		pending.length = 0;
+		if (ticker) clearInterval(ticker);
+		ticker = undefined;
+		if (grace) clearTimeout(grace);
+		grace = undefined;
 		unhookProgramStatus();
 	});
 
@@ -208,7 +218,9 @@ export default function (pi: ExtensionAPI) {
 		if (pending.length > 0) {
 			reportProgramStatus();
 		} else {
-			const grace = setTimeout(() => {
+			if (grace) clearTimeout(grace);
+			grace = setTimeout(() => {
+				grace = undefined;
 				if (pending.length === 0 && ctx.isIdle()) reportProgramStatus();
 			}, RUN_START_GRACE_MS);
 			if (typeof grace === "object" && "unref" in grace) grace.unref();
@@ -332,13 +344,14 @@ export default function (pi: ExtensionAPI) {
 			const lineFor = (p: PendingSend) => `⏰ in ${remaining(p.fireAt)} · at ${clock(p.fireAt)} · ${p.preview}`;
 
 			if (ctx.mode !== "tui") {
-				if (pending.length === 0) {
-					ctx.ui.notify("No scheduled sends pending", "info");
-					return;
-				}
-				const lines = [`${pending.length} scheduled send${pending.length === 1 ? "" : "s"}`];
+				const lines =
+					pending.length === 0
+						? ["No scheduled sends pending"]
+						: [`${pending.length} scheduled send${pending.length === 1 ? "" : "s"}`];
 				sorted().forEach((p, i) => lines.push(`  ${i + 1}. ${lineFor(p)}`));
-				ctx.ui.notify(lines.join("\n"), "info");
+				// notify is a no-op in print mode.
+				if (ctx.hasUI) ctx.ui.notify(lines.join("\n"), "info");
+				else console.error(lines.join("\n"));
 				return;
 			}
 
