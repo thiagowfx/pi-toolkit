@@ -521,7 +521,8 @@ export default function (pi: ExtensionAPI) {
 				run.output = text;
 				addLog(run, ...text.split("\n"));
 			}
-			if (message.stopReason === "error") run.error = message.errorMessage ?? "model error";
+			// The last reply decides: an auto-retried error is followed by a good reply.
+			run.error = message.stopReason === "error" ? (message.errorMessage ?? "model error") : undefined;
 			if (active && message.usage) {
 				pi.appendUsage({
 					kind: "subagent",
