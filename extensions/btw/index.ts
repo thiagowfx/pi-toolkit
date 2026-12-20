@@ -93,10 +93,6 @@ function isControlCharacter(code: number): boolean {
 	return (code >= 0x00 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f);
 }
 
-function isWhitespaceControl(code: number): boolean {
-	return code === 0x09 || code === 0x0a || code === 0x0b || code === 0x0c || code === 0x0d;
-}
-
 function skipCsiSequence(text: string, startIndex: number): number {
 	for (let index = startIndex; index < text.length; index++) {
 		const code = text.charCodeAt(index);
