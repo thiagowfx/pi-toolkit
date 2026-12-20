@@ -29,6 +29,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 
@@ -380,6 +381,10 @@ interface PtySession {
 	lastReadOffset: number;
 	idleTimer: ReturnType<typeof setTimeout> | null;
 	queryResponder: PtyQueryResponder;
+	/** Holds a multi-byte character split across two chunks. */
+	decoder: StringDecoder;
+	/** A trailing \r waits for the next chunk: it can be the first half of \r\n. */
+	pendingCr: boolean;
 	dataListeners: Set<() => void>;
 	exitListeners: Set<() => void>;
 }
@@ -459,12 +464,17 @@ class PersistentPtyManager {
 			lastReadOffset: 0,
 			idleTimer: null,
 			queryResponder: new PtyQueryResponder(),
+			decoder: new StringDecoder("utf8"),
+			pendingCr: false,
 			dataListeners: new Set(),
 			exitListeners: new Set(),
 		};
 
-		const appendCleanedBuffer = (cleanedBuf: Buffer) => {
-			const normalized = Buffer.from(cleanedBuf.toString("utf-8").replace(/\r\n/g, "\n"), "utf-8");
+		const appendCleanedBuffer = (cleanedBuf: Buffer, end = false) => {
+			let text = (session.pendingCr ? "\r" : "") + (end ? session.decoder.end(cleanedBuf) : session.decoder.write(cleanedBuf));
+			session.pendingCr = !end && text.endsWith("\r");
+			if (session.pendingCr) text = text.slice(0, -1);
+			const normalized = Buffer.from(text.replace(/\r\n/g, "\n"), "utf-8");
 			if (normalized.length === 0) {
 				return;
 			}
@@ -515,9 +525,7 @@ class PersistentPtyManager {
 
 		child.on("exit", (code: number | null) => {
 			const tail = session.queryResponder.flush();
-			if (tail.length > 0) {
-				appendCleanedBuffer(tail);
-			}
+			appendCleanedBuffer(tail, true);
 			session.alive = false;
 			session.exitCode = code;
 			this.clearIdleTimer(session);
