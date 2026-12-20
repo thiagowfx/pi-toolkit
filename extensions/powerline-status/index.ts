@@ -5,12 +5,8 @@
  */
 import { basename } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
-const ANSI_PATTERN = /\x1b\[[0-?]*[ -/]*[@-~]/g;
-const OSC_PATTERN = /\x1b\][^\x07]*(?:\x07|\x1b\\)/g;
-const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-const ZERO_WIDTH_GRAPHEME = /^[\p{Control}\p{Format}\p{Mark}]+$/u;
-const WIDE_GRAPHEME = /[\p{Extended_Pictographic}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe6f\uff00-\uff60\uffe0-\uffe6]/u;
 const TRUECOLOR_RESET = "\x1b[0m";
 const PROVIDER_USAGE_STATUS_KEY = "provider-usage";
 const GITHUB_PR_STATUS_KEY = "github-pr";
@@ -111,16 +107,6 @@ export function formatTokens(count: number): string {
 	if (count < 1_000_000) return `${Math.round(count / 1_000)}k`;
 	if (count < 10_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
 	return `${Math.round(count / 1_000_000)}M`;
-}
-
-export function visibleWidth(value: string): number {
-	const text = value.replace(OSC_PATTERN, "").replace(ANSI_PATTERN, "");
-	let width = 0;
-	for (const { segment } of GRAPHEME_SEGMENTER.segment(text)) {
-		if (ZERO_WIDTH_GRAPHEME.test(segment)) continue;
-		width += WIDE_GRAPHEME.test(segment) ? 2 : 1;
-	}
-	return width;
 }
 
 export function hasNerdFonts(env: NodeJS.ProcessEnv = process.env): boolean {
@@ -245,7 +231,8 @@ export function renderPowerline(width: number, state: PowerlineState, theme: The
 		rowWidth += secondAddedWidth;
 	}
 
-	return rows.map((items) => renderRow(items, separator, theme)).filter(Boolean);
+	// pi exits when a rendered line is wider than the terminal.
+	return rows.map((items) => truncateToWidth(renderRow(items, separator, theme), width)).filter(Boolean);
 }
 
 function stateFrom(ctx: ExtensionContext, footerData: {
