@@ -494,8 +494,10 @@ export default function (pi: ExtensionAPI) {
 		handler: async (_args, ctx) => {
 			const visible = state.tasks.filter((t) => t.status !== "deleted");
 			if (ctx.mode !== "tui") {
+				// notify is a no-op in print mode.
+				const report = (text: string) => (ctx.hasUI ? ctx.ui.notify(text, "info") : console.error(text));
 				if (visible.length === 0) {
-					ctx.ui.notify("No todos yet. Ask the agent to add some!", "info");
+					report("No todos yet. Ask the agent to add some!");
 					return;
 				}
 				const groups: Array<[string, Status, string]> = [
@@ -515,7 +517,7 @@ export default function (pi: ExtensionAPI) {
 						lines.push(`  ${mark} #${t.id} ${clean(t.subject)}${form}${deps}`);
 					}
 				}
-				ctx.ui.notify(lines.join("\n"), "info");
+				report(lines.join("\n"));
 				return;
 			}
 			await ctx.ui.custom<void>((tui, theme, kb, close) => {
