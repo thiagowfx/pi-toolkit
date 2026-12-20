@@ -616,7 +616,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		active = true;
-		ui = ctx.ui;
+		ui = ctx.hasUI ? ctx.ui : undefined;
 		mode = ctx.mode;
 		sessionManager = ctx.sessionManager;
 		labelCursor = ctx.sessionManager.getEntries().length;
