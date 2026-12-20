@@ -242,7 +242,7 @@ function padRight(text: string, width: number): string {
 	return text.length >= width ? text.slice(0, width) : text + " ".repeat(width - text.length);
 }
 
-function buildLoopAnalysisReport(check: LoopCheckResult, recentCalls: readonly RecordedToolCall[]): string {
+function buildLoopAnalysisReport(check: LoopCheckResult, recentCalls: readonly RecordedToolCall[], actionOverride?: string): string {
 	const { kind, repeatCount, period, cycleTools, severity } = check;
 	const patternDesc =
 		kind === "cycle" && period > 1
@@ -274,11 +274,12 @@ function buildLoopAnalysisReport(check: LoopCheckResult, recentCalls: readonly R
 					: "Execution is cycling without forward progress.";
 
 	const action =
-		severity === "elevated"
+		actionOverride ??
+		(severity === "elevated"
 			? "Switch tools/parameters or delegate to a subagent."
 			: severity === "critical"
 				? "Stop repeating this call; explain the blocker and ask the user."
-				: "Circuit breaker tripped — call blocked. Ask the user how to proceed.";
+				: "Circuit breaker tripped — call blocked. Ask the user how to proceed.");
 
 	const rule = "─".repeat(86);
 	const lines = [`## Loop Analysis  [${severity.toUpperCase()} · ${patternDesc}]`, rule, `DIAGNOSIS  ${diagnosis}`, `ACTION     ${action}`];
@@ -652,12 +653,21 @@ export default function (pi: ExtensionAPI) {
 
 		const cycleDesc = check.cycleTools.join(" → ");
 		pendingChecks.delete(event.toolCallId);
+		let reason = check.guidance;
 		if (ctx.hasUI) {
 			const optStop = "Block call & force agent to rethink (Recommended)";
 			const optAllowOnce = "Allow one more attempt (reset counter)";
 			const choice = await ctx.ui.select(`Loop detected (${check.repeatCount}x): ${cycleDesc}`, [optStop, optAllowOnce], {
 				timeout: BLOCK_DIALOG_TIMEOUT_MS,
 			});
+			if (choice === optStop) {
+				// The user already answered; asking again would only repeat the dialog in prose.
+				reason = buildLoopAnalysisReport(
+					check,
+					detector.getHistory(),
+					"The user blocked this call. Do not repeat it; change strategy, or report the blocker if none is left.",
+				);
+			}
 			detector.reset();
 			if (choice === optAllowOnce) return undefined;
 		} else {
@@ -666,7 +676,7 @@ export default function (pi: ExtensionAPI) {
 		return {
 			block: true,
 			reason:
-				check.guidance ??
+				reason ??
 				`Loop circuit breaker tripped after ${check.repeatCount} identical ${cycleDesc} cycles. Stop repeating this sequence and ask the user how to proceed.`,
 		};
 	});
