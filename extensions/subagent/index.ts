@@ -8,7 +8,8 @@
  * - Tool `subagent`: the model calls it when you ask, e.g. "do foo in a subagent".
  * - Command `/subagent <task>`: start one directly, without a model turn.
  * - Command `/subagents`: list runs; pick one to peek at it.
- * - Widget above the editor: one row per running child with its activity.
+ * - Widget above the editor: one row per running child with its activity,
+ *   each in its own pastel color.
  *   Click a row (fullscreen TUI) to peek: a live overlay with the child's
  *   tool calls, tool output tails, and replies; `s s` stops it.
  *
@@ -35,6 +36,7 @@ import {
 	Box,
 	Markdown,
 	Text,
+	okhslColor,
 	truncateToWidth,
 	visibleWidth,
 	wrapTextWithAnsi,
@@ -74,9 +76,17 @@ const NAMES = [
 
 type Status = "running" | "completed" | "failed" | "stopped";
 
+// One pastel color per run (random hue, fixed saturation/lightness, same rule
+// as spinner-verbs). Records written before runs had colors get a
+// deterministic golden-angle hue from the run id.
+const runColor = (hue: number) => okhslColor(hue, 0.7, 0.75);
+const fallbackHue = (id: number) => (id * 137.508) % 360;
+
 interface Run {
 	id: number;
 	name: string;
+	/** Random hue for the run's pastel color; stable for its lifetime. */
+	hue: number;
 	task: string;
 	cwd: string;
 	model?: string;
@@ -116,6 +126,8 @@ interface RunRecord {
 	version: 1;
 	id: number;
 	name: string;
+	/** Absent in records written before runs had colors. */
+	hue?: number;
 	task: string;
 	cwd: string;
 	model?: string;
@@ -134,6 +146,7 @@ function runRecord(run: Run): RunRecord {
 		version: 1,
 		id: run.id,
 		name: run.name,
+		hue: run.hue,
 		task: run.task,
 		cwd: run.cwd,
 		model: run.model,
@@ -258,7 +271,7 @@ export default function (pi: ExtensionAPI) {
 		const lines = [fit(theme.fg("accent", `● Subagents (${list.length} running)`))];
 		shown.forEach((run, i) => {
 			const branch = i === shown.length - 1 && hidden === 0 ? "└─" : "├─";
-			const head = `${theme.fg("accent", run.name)} ${run.activity} ${theme.fg("dim", formatElapsed(now - run.startedAt))}`;
+			const head = `${theme.style(run.name, { fg: runColor(run.hue) })} ${run.activity} ${theme.fg("dim", formatElapsed(now - run.startedAt))}`;
 			lines.push(fit(`${theme.fg("dim", branch)} ${head} ${theme.fg("muted", `— ${oneLine(run.task, width)}`)}`));
 		});
 		if (hidden > 0) lines.push(fit(theme.fg("dim", `└─ +${hidden} more (/subagents)`)));
@@ -333,7 +346,7 @@ export default function (pi: ExtensionAPI) {
 
 		const elapsed = (run.endedAt ?? Date.now()) - run.startedAt;
 		const title = ` ${statusIcon(run.status)} subagent ${run.name} · ${summary(run, elapsed)} `;
-		const top = `╭─${theme.fg("accent", truncateToWidth(title, inner, "…"))}`;
+		const top = `╭─${theme.style(truncateToWidth(title, inner, "…"), { fg: runColor(run.hue) })}`;
 		const lines = [top + border(`${"─".repeat(Math.max(0, width - 1 - visibleWidth(top)))}╮`)];
 		lines.push(...wrap(theme.fg("muted", run.task)).slice(0, 3).map(row));
 		if (run.model) lines.push(row(theme.fg("dim", `model: ${run.model}`)));
@@ -445,6 +458,7 @@ export default function (pi: ExtensionAPI) {
 		const run: Run = {
 			id,
 			name,
+			hue: Math.random() * 360,
 			task,
 			cwd: ctx.cwd,
 			model: effectiveModel,
@@ -626,6 +640,7 @@ export default function (pi: ExtensionAPI) {
 			runs.push({
 				id: data.id,
 				name: data.name,
+				hue: data.hue ?? fallbackHue(data.id),
 				task: data.task,
 				cwd: data.cwd,
 				model: data.model,
@@ -647,6 +662,7 @@ export default function (pi: ExtensionAPI) {
 			runs.push({
 				id: d.id,
 				name: d.name ?? `#${d.id}`,
+				hue: fallbackHue(d.id),
 				task: d.task,
 				cwd: ctx.cwd,
 				status: d.status,
@@ -687,9 +703,11 @@ export default function (pi: ExtensionAPI) {
 			return box;
 		}
 		const color = d.status === "completed" ? "success" : "error";
+		const hue = runs.find((r) => r.id === d.id)?.hue;
+		const nameStyle = (text: string) => (hue === undefined ? theme.fg("accent", text) : theme.style(text, { fg: runColor(hue) }));
 		box.addChild(
 			new Text(
-				`${theme.fg(color, statusIcon(d.status))} ${theme.fg("accent", `subagent ${d.name ?? `#${d.id}`}`)} ${theme.fg("dim", summary(d, d.elapsedMs))}`,
+				`${theme.fg(color, statusIcon(d.status))} ${nameStyle(`subagent ${d.name ?? `#${d.id}`}`)} ${theme.fg("dim", summary(d, d.elapsedMs))}`,
 			),
 		);
 		box.addChild(new Text(theme.fg("muted", expanded ? d.task : oneLine(d.task, 120))));
