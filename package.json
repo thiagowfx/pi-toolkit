@@ -24,6 +24,7 @@
       "./extensions/pi-version/index.ts",
       "./extensions/powerline-status/index.ts",
       "./extensions/prompt-stash/index.ts",
+      "./extensions/quit/index.ts",
       "./extensions/scheduled-send/index.ts",
       "./extensions/session-id/index.ts",
       "./extensions/session-recap/index.ts",

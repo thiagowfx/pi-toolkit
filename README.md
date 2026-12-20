@@ -18,6 +18,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
 | `powerline-status` | Powerline footer: model, thinking level, cwd, git branch, context, cache, cost | replaces the footer |
 | `prompt-stash` | `Ctrl+S` stashes editor text; `Ctrl+Shift+S` pops; `/stash` lists | `[⎇ N stashed]` |
+| `quit` | `finish_and_exit` tool: the model ends the pi session on its own (e.g. at the end of the `/burn` skill) | none |
 | `scheduled-send` | `Alt+Shift+Enter` sends the editor text after a delay | `⏰ N scheduled` while sends are pending |
 | `session-id` | Current session ID, copyable for `pi --session <id>` | `sid:<uuid>` |
 | `session-recap` | Markdown recap card on `/recap`; one-line widget recap on idle and resume | none (widget above the editor) |
