@@ -18,7 +18,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
 | `powerline-status` | Powerline footer: model, thinking level, cwd, git branch, context, cache, cost | replaces the footer |
 | `prompt-stash` | `Ctrl+S` stashes editor text; `Ctrl+Shift+S` pops; `/stash` lists | `[⎇ N stashed]` |
-| `scheduled-send` | `Alt+Shift+Enter` sends the editor text after a delay | none |
+| `scheduled-send` | `Alt+Shift+Enter` sends the editor text after a delay | `⏰ N scheduled` while sends are pending |
 | `session-id` | Current session ID, copyable for `pi --session <id>` | `sid:<uuid>` |
 | `session-recap` | Markdown recap card on `/recap`; one-line widget recap on idle and resume | none (widget above the editor) |
 | `spinner-verbs` | Rotates a whimsical gerund in the working loader ("Spelunking...") while the agent runs | none (working loader) |
@@ -48,8 +48,8 @@ Shows a footer warning when the running pi is outdated.
   (lazy-loaded features such as codemode fail until pi restarts).
 - **Yellow:** the `pi` launcher on `PATH` would start a different version
   (read from its `<NAME>_PI_VERSION="..."` line).
-- Checks at most once an hour, after an agent run. No timer, and no check at
-  startup (a fresh process already runs the launcher's version).
+- Checks at most once an hour, after an agent run, and again at session
+  start (a `/reload` must not clear a standing warning). No timer.
 - Sets no status on installs without that launcher layout.
 
 ### session-recap
@@ -222,10 +222,10 @@ consolidation pass over an Obsidian agent journal.
   then `pi -p "/skill:dream consolidate ..."`, which writes the report. It
   outlives the session that started it: it drops that session's sandbox
   proxy, temp CA file, and sandbox opt-out, so its pi processes start their own.
-- **State:** plan, batch lists, logs, the pi session of each step
-  (`sessions/`, open one with `pi --session <path>`), and a lock under
-  `~/.pi/agent/dream/runs/<run-id>/`. A failed run writes no report; the next
-  automatic try waits 12 hours.
+- **State:** plan, batch lists, logs, and the pi session of each step
+  (`sessions/`, open one with `pi --session <path>`) live under
+  `~/.pi/agent/dream/runs/<run-id>/`; the lock is `~/.pi/agent/dream/lock`.
+  A failed run writes no report; the next automatic try waits 12 hours.
 - **Commands:** `/dream` (status), `/dream-plan` (batches, no run),
   `/dream-run` (start now, also the first run). A run that stops before its
   `end` line is unfinished: `/dream-run` resumes it instead of planning a new
@@ -234,7 +234,7 @@ consolidation pass over an Obsidian agent journal.
   run the same commands headless (`pi -p --no-session`), with no model call.
   `just dream-run -w` (or `--watch`) follows the run with dream-log after
   starting it.
-  `just dream-stop [run-id]` stops a live run: it kills the runner's process
+  `just dream-stop [run-id]` stops a live run: it terminates the runner's process
   group, so the batch in flight dies too, and removes the lock.
 - **Watch a run:** `just dream-log [run-id] [--once]` follows a run live: each
   step with its notes and topics, every tool call and edit, model errors, a
@@ -257,7 +257,10 @@ Sends the current editor text after a delay instead of immediately.
   show the session as finished. `blocked` and `error` pass through. The
   extension wraps the terminal's `setProgramStatus`, because pi has no API
   for it.
-- Timers do not survive `/reload` or a restart.
+- Pending sends persist as session entries and re-arm on session start, so
+  they survive `/reload`, `/resume`, and restarts. A send that came due while
+  pi was down fires at once when it is less than 5 minutes overdue; older
+  sends are dropped with a notification.
 
 ### todo
 
