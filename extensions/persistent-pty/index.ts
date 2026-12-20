@@ -17,7 +17,7 @@
  * - 15-minute idle auto-reaper per session, plus a capped ring buffer.
  * - Zero-orphan cleanup: the child runs in its own process group; teardown
  *   sends SIGTERM to the group (os.killpg), escalates to SIGKILL, and the
- *   bridge self-exits when pi dies. session_shutdown kills all sessions.
+ *   bridge self-exits when pi dies. session_shutdown terminates all sessions.
  *
  * Forked from chenglong-liu/pi-toolkit (MIT, see LICENSE in this directory).
  * Dropped: the /toolkit command, module toggles, the usage tracker, and the
@@ -36,7 +36,7 @@ const TOOL_NAME = "pty_session";
 const STATUS_KEY = "pty";
 
 const DEFAULT_MAX_BUFFER_BYTES = 512 * 1024;
-const DEFAULT_WAIT_MS = 300;
+const DEFAULT_WAIT_MS = 400;
 const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 
 // ---------------------------------------------------------------------------
@@ -137,14 +137,14 @@ class PtyQueryResponder {
 const PYTHON_PTY_BRIDGE_SCRIPT = [
 	"import os, pty, select, signal, subprocess, sys, termios",
 	"ppid = os.getppid()",
-	"master, slave = pty.openpty()",
-	"attrs = termios.tcgetattr(slave)",
+	"primary, secondary = pty.openpty()",
+	"attrs = termios.tcgetattr(secondary)",
 	"attrs[1] = attrs[1] & ~termios.ONLCR",
 	"attrs[3] = attrs[3] & ~termios.ECHO",
-	"termios.tcsetattr(slave, termios.TCSANOW, attrs)",
-	"proc = subprocess.Popen(sys.argv[1:], stdin=slave, stdout=slave, stderr=slave, close_fds=True, preexec_fn=os.setsid)",
+	"termios.tcsetattr(secondary, termios.TCSANOW, attrs)",
+	"proc = subprocess.Popen(sys.argv[1:], stdin=secondary, stdout=secondary, stderr=secondary, close_fds=True, preexec_fn=os.setsid)",
 	"child_pid = proc.pid",
-	"os.close(slave)",
+	"os.close(secondary)",
 	"def _sig(s, f): sys.exit(0)",
 	"signal.signal(signal.SIGTERM, _sig)",
 	"signal.signal(signal.SIGHUP, _sig)",
@@ -187,10 +187,10 @@ const PYTHON_PTY_BRIDGE_SCRIPT = [
 	"    while True:",
 	"        if os.getppid() != ppid:",
 	"            break",
-	"        r, _, _ = select.select([stdin_fd, master], [], [], 0.05)",
-	"        if master in r:",
+	"        r, _, _ = select.select([stdin_fd, primary], [], [], 0.05)",
+	"        if primary in r:",
 	"            try:",
-	"                data = os.read(master, 4096)",
+	"                data = os.read(primary, 4096)",
 	"            except OSError:",
 	"                break",
 	"            if not data:",
@@ -198,7 +198,7 @@ const PYTHON_PTY_BRIDGE_SCRIPT = [
 	"            out_bytes, resp_bytes = _scan_queries(data)",
 	"            if resp_bytes:",
 	"                try:",
-	"                    os.write(master, resp_bytes)",
+	"                    os.write(primary, resp_bytes)",
 	"                except OSError:",
 	"                    pass",
 	"            if out_bytes:",
@@ -210,20 +210,20 @@ const PYTHON_PTY_BRIDGE_SCRIPT = [
 	"                break",
 	"            if not inp:",
 	"                break",
-	"            os.write(master, inp)",
+	"            os.write(primary, inp)",
 	"        if proc.poll() is not None:",
 	"            while True:",
-	"                dr, _, _ = select.select([master], [], [], 0)",
+	"                dr, _, _ = select.select([primary], [], [], 0)",
 	"                if not dr:",
 	"                    break",
 	"                try:",
-	"                    rem = os.read(master, 4096)",
+	"                    rem = os.read(primary, 4096)",
 	"                    if not rem:",
 	"                        break",
 	"                    out_bytes, resp_bytes = _scan_queries(rem)",
 	"                    if resp_bytes:",
 	"                        try:",
-	"                            os.write(master, resp_bytes)",
+	"                            os.write(primary, resp_bytes)",
 	"                        except OSError:",
 	"                            pass",
 	"                    if out_bytes:",
@@ -239,7 +239,7 @@ const PYTHON_PTY_BRIDGE_SCRIPT = [
 	"            break",
 	"finally:",
 	"    try:",
-	"        os.close(master)",
+	"        os.close(primary)",
 	"    except OSError:",
 	"        pass",
 	"    if proc.poll() is None:",
@@ -748,8 +748,8 @@ export default function persistentPtyExtension(pi: ExtensionAPI): void {
 		promptSnippet: "Manage persistent interactive PTY shell/REPL/SSH/debugger sessions across turns",
 		promptGuidelines: [
 			"Prefer the bash tool for one-off commands. Use pty_session only when state must survive across calls: cd, exported variables, SSH, REPLs, interactive debuggers, or programs that need a real terminal.",
-			"Sessions idle for 15 minutes are killed automatically. Re-read with action 'read' instead of re-sending a command.",
-		"send appends a newline when the input lacks one. For single keystrokes into a TUI (arrows, Escape, letters), pass raw: true so no newline is added.",
+			"Sessions idle for 15 minutes are terminated automatically. Re-read with action 'read' instead of re-sending a command.",
+			"send appends a newline when the input lacks one. For single keystrokes into a TUI (arrows, Escape, letters), pass raw: true so no newline is added.",
 		],
 		parameters: Params,
 		async execute(_toolCallId, params: PtyParams, _signal, _onUpdate, ctx) {
@@ -804,7 +804,7 @@ export default function persistentPtyExtension(pi: ExtensionAPI): void {
 			}
 
 			const input = typeof params.input === "string" ? params.input : "";
-			const waitMs = typeof params.waitMs === "number" && params.waitMs >= 0 ? params.waitMs : 400;
+			const waitMs = typeof params.waitMs === "number" && params.waitMs >= 0 ? params.waitMs : DEFAULT_WAIT_MS;
 			manager.createOrGet(sessionId, ctx?.cwd ?? process.cwd());
 			try {
 				const res = await manager.send(sessionId, input, waitMs, params.raw === true);
