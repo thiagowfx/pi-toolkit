@@ -14,6 +14,8 @@
  *
  * Each child saves its session, so `pi --session <id>` opens its transcript.
  * Children stop when this session shuts down (quit, /new, /resume, /reload).
+ * Run records persist in the session, so /subagents still lists past runs
+ * after /reload or /resume; a run live at shutdown comes back as stopped.
  *
  * A minimal take on https://github.com/nicobailon/pi-subagents (MIT): one
  * background mode, no agent definitions, chains, or workflows.
@@ -45,6 +47,7 @@ import { Type } from "typebox";
 const CHILD_ENV = "PI_SUBAGENT_CHILD";
 const MESSAGE_TYPE = "subagent-result";
 const START_TYPE = "subagent-start";
+const RUN_ENTRY_TYPE = "subagent-run";
 const WIDGET_KEY = "subagent";
 const MAX_WIDGET_ROWS = 6;
 const MAX_LOG_LINES = 500;
@@ -105,6 +108,44 @@ interface ResultDetails {
 	sessionId?: string;
 	output: string;
 	error?: string;
+}
+
+// Durable form of a run: one entry at start ("running"), one at finish. On
+// session start the entries fold back into the runs list.
+interface RunRecord {
+	version: 1;
+	id: number;
+	name: string;
+	task: string;
+	cwd: string;
+	model?: string;
+	status: Status;
+	startedAt: number;
+	endedAt?: number;
+	sessionId?: string;
+	turns: number;
+	cost: number;
+	output: string;
+	error?: string;
+}
+
+function runRecord(run: Run): RunRecord {
+	return {
+		version: 1,
+		id: run.id,
+		name: run.name,
+		task: run.task,
+		cwd: run.cwd,
+		model: run.model,
+		status: run.status,
+		startedAt: run.startedAt,
+		endedAt: run.endedAt,
+		sessionId: run.sessionId,
+		turns: run.turns,
+		cost: run.cost,
+		output: run.output.length > MAX_OUTPUT_CHARS ? `${run.output.slice(0, MAX_OUTPUT_CHARS)}\n\n[truncated]` : run.output,
+		error: run.error,
+	};
 }
 
 // Same resolution as pi's example subagent: reuse the running pi entry point
@@ -417,6 +458,7 @@ export default function (pi: ExtensionAPI) {
 			log: [],
 		};
 		runs.push(run);
+		pi.appendEntry<RunRecord>(RUN_ENTRY_TYPE, runRecord(run));
 
 		const finish = (status: Status, error?: string) => {
 			if (run.status !== "running") return;
@@ -424,6 +466,7 @@ export default function (pi: ExtensionAPI) {
 			run.error = error;
 			run.endedAt = Date.now();
 			run.proc = undefined;
+			if (active) pi.appendEntry<RunRecord>(RUN_ENTRY_TYPE, runRecord(run));
 			refreshWidget();
 			deliver(run);
 		};
@@ -562,6 +605,65 @@ export default function (pi: ExtensionAPI) {
 		mode = ctx.mode;
 		sessionManager = ctx.sessionManager;
 		labelCursor = ctx.sessionManager.getEntries().length;
+		// Fold the durable records back into the runs list. A record still
+		// "running" belongs to a child that died with the last session.
+		const records = new Map<number, RunRecord>();
+		const legacy = new Map<number, { details: ResultDetails; timestamp: number }>();
+		for (const entry of ctx.sessionManager.getBranch()) {
+			if (entry.type === "custom" && entry.customType === RUN_ENTRY_TYPE) {
+				const data = entry.data as RunRecord | undefined;
+				if (data?.version === 1) records.set(data.id, data);
+			}
+			// Runs from before records existed left only their result message.
+			if (entry.type === "custom_message" && entry.customType === MESSAGE_TYPE) {
+				const details = entry.details as ResultDetails | undefined;
+				if (details) legacy.set(details.id, { details, timestamp: Date.parse(entry.timestamp) || Date.now() });
+			}
+		}
+		runs.length = 0;
+		for (const data of records.values()) {
+			const interrupted = data.status === "running";
+			runs.push({
+				id: data.id,
+				name: data.name,
+				task: data.task,
+				cwd: data.cwd,
+				model: data.model,
+				status: interrupted ? "stopped" : data.status,
+				startedAt: data.startedAt,
+				endedAt: interrupted ? Date.now() : data.endedAt,
+				sessionId: data.sessionId,
+				turns: data.turns,
+				cost: data.cost,
+				activity: "",
+				output: data.output,
+				error: interrupted ? "interrupted: session ended" : data.error,
+				stderr: "",
+				log: [],
+			});
+		}
+		for (const { details: d, timestamp } of legacy.values()) {
+			if (records.has(d.id)) continue;
+			runs.push({
+				id: d.id,
+				name: d.name ?? `#${d.id}`,
+				task: d.task,
+				cwd: ctx.cwd,
+				status: d.status,
+				startedAt: timestamp - d.elapsedMs,
+				endedAt: timestamp,
+				sessionId: d.sessionId,
+				turns: d.turns,
+				cost: d.cost,
+				activity: "",
+				output: d.output,
+				error: d.error,
+				stderr: "",
+				log: [],
+			});
+		}
+		runs.sort((a, b) => a.startedAt - b.startedAt);
+		nextId = runs.reduce((max, r) => Math.max(max, r.id), 0) + 1;
 		widgetRegistered = false;
 		tui = undefined;
 		refreshWidget();
