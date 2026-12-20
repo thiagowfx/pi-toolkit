@@ -566,6 +566,8 @@ async function generateRecap(
 }
 
 function restoreRecap(pi: ExtensionAPI, ctx: ExtensionContext, state: State): void {
+	// Without a UI the widget never shows, so a regenerated recap is a wasted model call.
+	if (!ctx.hasUI) return;
 	const branch = ctx.sessionManager.getBranch();
 	const reversed = branch.toReversed();
 	const latest = reversed.find((e) => isRecapEntry(e) && isPersistedState((e as { data?: unknown }).data));
