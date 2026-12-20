@@ -330,7 +330,7 @@ function layout(tasks: readonly Task[], budget: number): { shown: Task[]; hidden
 	const completed = tasks.length - open.length;
 	if (open.length > slots) {
 		const cut = open.length - slots;
-		const hidden = [...(completed ? [`${completed} completed`] : []), `${cut} pending`];
+		const hidden = [...(completed ? [`${completed} completed`] : []), `${cut} open`];
 		return { shown: open.slice(0, slots), hidden };
 	}
 	const keep = new Set(open);
