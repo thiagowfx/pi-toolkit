@@ -12,6 +12,7 @@ import { okhslColor } from "@earendil-works/pi-tui";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const VERBS = [
+	// keep-sorted start
 	"Bebopping",
 	"Brewing",
 	"Cerebrating",
@@ -67,9 +68,10 @@ const VERBS = [
 	"Whirring",
 	"Wibbling",
 	"Wrangling",
+	// keep-sorted end
 ];
 
-const ROTATE_MS = 7_000;
+const ROTATE_MS = 10_000;
 
 function randomPastel() {
 	// Random hue, fixed pastel saturation/lightness.
