@@ -5,7 +5,9 @@
  *
  * - Tool cycles: a trailing periodic suffix of period k = 1..8 over call signatures
  *   (A A A, A B A B, A B C A B C). The signature is a hash of the tool name and the
- *   canonical arguments (key order and whitespace do not matter).
+ *   canonical arguments (key order and whitespace do not matter). A call counts as a
+ *   repeat only when its result also matches, so polling that sees new output is not a
+ *   loop.
  * - Read thrash: the same read-only call, or the same file lines, read again and again
  *   with no mutating tool call in between.
  * - Error stagnation: the same tool fails with the same normalized error, even when the
@@ -17,7 +19,8 @@
  * Four tiers, by repeat count:
  * - 3x warning, 4x elevated: a loop analysis report is appended to the tool result.
  * - 6x critical: the report, plus a UI notification.
- * - 8x blocked: the call is blocked. With a UI, a dialog can allow one more attempt.
+ * - 8x blocked: the call is blocked. With a UI, a dialog can allow one more attempt; it
+ *   blocks on its own after 60 s, so an unattended run does not wait for an answer.
  *
  * No commands, no settings.
  *
@@ -25,7 +28,7 @@
  * in this directory). Dropped: the /toolkit command, module toggles, the sensitivity
  * presets (balanced stays), the usage tracker, the on-disk config and event log, the
  * special history for the ctx_reduce tool, and the other toolkit modules. The detection
- * logic stays the same.
+ * logic stays the same, except that tool cycles also compare results.
  */
 
 import { createHash } from "node:crypto";
@@ -43,6 +46,7 @@ const MAX_CONTENT_HISTORY_CHARS = 20000;
 
 const THRESHOLDS = { warning: 3, elevated: 4, critical: 6, blocked: 8 };
 const MAX_CYCLE_PERIOD = 8;
+const BLOCK_DIALOG_TIMEOUT_MS = 60_000;
 
 interface RecordedToolCall {
 	toolCallId?: string;
@@ -51,6 +55,7 @@ interface RecordedToolCall {
 	argsPreview: string;
 	resultPreview?: string;
 	errorFingerprint?: string;
+	resultHash?: string;
 	isError?: boolean;
 }
 
@@ -348,7 +353,14 @@ class ToolCallLoopDetector {
 			readThrashCount = Math.max(sigRepeats, medianLineHits);
 		}
 
-		const cycleMatch = detectPeriodicSuffix([...this.history, pendingCall], MAX_CYCLE_PERIOD);
+		// Same call and same result as last time: no progress. The pending call has no
+		// result yet, so it takes the result of the latest call with its signature.
+		const keyed = (c: RecordedToolCall, resultHash = c.resultHash) => ({ ...c, signature: `${c.signature}:${resultHash ?? ""}` });
+		const previous = this.history.findLast((c) => c.signature === signature);
+		const cycleMatch = detectPeriodicSuffix(
+			[...this.history.map((c) => keyed(c)), keyed(pendingCall, previous?.resultHash)],
+			MAX_CYCLE_PERIOD,
+		);
 		const errorStagnationCount = detectErrorStagnation(this.history, toolName);
 
 		let kind: LoopKind = cycleMatch.period > 1 ? "cycle" : "single";
@@ -380,6 +392,7 @@ class ToolCallLoopDetector {
 		const target = this.history.findLast((c) => c.toolCallId === toolCallId);
 		if (!target) return;
 		target.resultPreview = output.slice(0, 300);
+		target.resultHash = createHash("sha256").update(`${isError}:${output}`).digest("hex").slice(0, 16);
 		target.isError = isError;
 		if (isError) target.errorFingerprint = computeErrorFingerprint(target.toolName, output);
 	}
@@ -642,7 +655,9 @@ export default function (pi: ExtensionAPI) {
 		if (ctx.hasUI) {
 			const optStop = "Block call & force agent to rethink (Recommended)";
 			const optAllowOnce = "Allow one more attempt (reset counter)";
-			const choice = await ctx.ui.select(`Loop detected (${check.repeatCount}x): ${cycleDesc}`, [optStop, optAllowOnce]);
+			const choice = await ctx.ui.select(`Loop detected (${check.repeatCount}x): ${cycleDesc}`, [optStop, optAllowOnce], {
+				timeout: BLOCK_DIALOG_TIMEOUT_MS,
+			});
 			detector.reset();
 			if (choice === optAllowOnce) return undefined;
 		} else {
