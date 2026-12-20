@@ -149,7 +149,8 @@ Catches an agent that repeats itself without progress. Forked from the
 Loop & Chant Guard module of chenglong-liu/pi-toolkit.
 
 - **Tool cycles:** the same call, or a cycle of up to 8 calls (`A B A B`,
-  `A B C A B C`), compared by tool name and canonical arguments.
+  `A B C A B C`), compared by tool name, canonical arguments, and result.
+  Polling that sees new output is not a loop.
 - **Read thrash:** `read`, `grep`, `find`, or `ls` repeats the same query or
   the same file lines with no mutating call in between.
 - **Error stagnation:** a tool fails with the same error again, even with
@@ -158,7 +159,7 @@ Loop & Chant Guard module of chenglong-liu/pi-toolkit.
   times. The next model call gets a warning message.
 - Tiers by repeat count: 3x warning and 4x elevated append a loop report to
   the tool result, 6x critical also notifies, 8x blocks the call. With a UI,
-  a dialog can allow one more attempt.
+  a dialog can allow one more attempt; after 60 s it blocks on its own.
 - No commands, no settings.
 
 ### subagent
