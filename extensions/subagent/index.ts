@@ -69,7 +69,7 @@ const NAMES = [
 	"badger", "bat", "bee", "bison", "cobra", "crab", "crane", "deer", "dingo", "dove",
 	"duck", "eagle", "elk", "falcon", "ferret", "finch", "frog", "gecko", "goat", "hare",
 	"hawk", "heron", "ibis", "jackal", "kiwi", "koala", "lark", "lemur", "llama", "lynx",
-	"mink", "mole", "moose", "moth", "newt", "ocelot", "orca", "otter", "owl", "panda",
+	"mink", "mole", "moose", "moth", "newt", "ocelot", "orca", "owl", "panda",
 	"pike", "puma", "quail", "raven", "robin", "seal", "shrew", "sloth", "squid", "stork",
 	"swan", "tapir", "tern", "tiger", "toad", "trout", "viper", "walrus", "whale", "wolf",
 	"wombat", "yak", "zebra",

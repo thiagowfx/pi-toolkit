@@ -171,7 +171,7 @@ the main session.
 - **Ask:** "do foo in a subagent". The model calls the `subagent` tool, which
   returns at once.
 - **Command:** `/subagent <task>` starts one directly, without a model turn.
-- **Names:** each child gets a name like `otter-1` (an animal plus a
+- **Names:** each child gets a name like `deer-1` (an animal plus a
   counter), used in the widget, the result, and the child session name.
 - **Result:** when the child finishes, its final answer arrives as a message
   and starts a turn (or queues as a follow-up while the agent is busy).
