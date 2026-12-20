@@ -76,14 +76,14 @@ export class AwakeGuard {
 		}
 		if (this.activeLocks.length === 0) {
 			this.clearSafetyTimer();
-			this.killChild();
+			this.terminateChild();
 		}
 	}
 
 	releaseAll(): void {
 		this.clearSafetyTimer();
 		this.activeLocks = [];
-		this.killChild();
+		this.terminateChild();
 	}
 
 	get pid(): number | null {
@@ -140,7 +140,7 @@ export class AwakeGuard {
 		}
 	}
 
-	private killChild(): void {
+	private terminateChild(): void {
 		this.detachExitListener();
 		if (!this.child) {
 			return;

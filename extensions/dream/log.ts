@@ -295,7 +295,7 @@ function main(): void {
 			}
 		}
 		if (!runnerAlive(runDir)) {
-			out(red(`runner is not running and the run has no "end" line: it stopped early (killed, crash, or reboot)`));
+			out(red(`runner is not running and the run has no "end" line: it stopped early (terminated, crash, or reboot)`));
 			process.exitCode = 1;
 			return false;
 		}

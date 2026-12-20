@@ -40,7 +40,7 @@ dream-run *args:
 dream-log *args:
     @node extensions/dream/log.ts {{ args }}
 
-# Stop a dream run (newest by default): kills the runner process group, so the batch in flight dies too
+# Stop a dream run (newest by default): terminates the runner process group, so the batch in flight dies too
 [group('dream')]
 dream-stop run="":
     #!/bin/sh
