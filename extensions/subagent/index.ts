@@ -772,11 +772,12 @@ export default function (pi: ExtensionAPI) {
 			name: Type.String({ description: "Run name (e.g. 'eagle-3') or numeric id of the subagent to stop" }),
 		}),
 
-		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
-			const run = running().find((r) => r.name === params.name || String(r.id) === params.name);
+		async execute(_toolCallId, params) {
+			const list = running();
+			const run = list.find((r) => r.name === params.name || String(r.id) === params.name);
 			if (!run) {
-				const names = running().map((r) => r.name);
-				throw new Error(names.length > 0 ? `No running subagent "${params.name}". Running: ${names.join(", ")}` : "No subagents running.");
+				if (list.length === 0) throw new Error("No subagents running.");
+				throw new Error(`No running subagent "${params.name}". Running: ${list.map((r) => r.name).join(", ")}`);
 			}
 			stop(run);
 			return {
