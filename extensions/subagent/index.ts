@@ -6,6 +6,7 @@
  * turn (or queues as a follow-up while the agent is busy).
  *
  * - Tool `subagent`: the model calls it when you ask, e.g. "do foo in a subagent".
+ * - Tool `subagent_stop`: stop a running child by name or id, without ps/kill.
  * - Command `/subagent <task>`: start one directly, without a model turn.
  * - Command `/subagents`: list runs; pick one to peek at it.
  * - Widget above the editor: one row per running child with its activity,
@@ -752,6 +753,37 @@ export default function (pi: ExtensionAPI) {
 					{
 						type: "text",
 						text: `Started subagent ${run.name} in the background${run.model ? ` (${run.model})` : ""}. Its result arrives as a message when it finishes.`,
+					},
+				],
+				details: { id: run.id, name: run.name },
+			};
+		},
+	});
+
+	pi.registerTool({
+		name: "subagent_stop",
+		label: "Subagent Stop",
+		description:
+			"Stop a running background subagent by name (e.g. 'eagle-3') or numeric id. " +
+			"Sends SIGTERM, escalates to SIGKILL after 5s; the run ends as stopped. " +
+			"Run names come from the subagent tool result or the /subagents list.",
+		promptSnippet: "Stop a running background subagent by name or id",
+		parameters: Type.Object({
+			name: Type.String({ description: "Run name (e.g. 'eagle-3') or numeric id of the subagent to stop" }),
+		}),
+
+		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
+			const run = running().find((r) => r.name === params.name || String(r.id) === params.name);
+			if (!run) {
+				const names = running().map((r) => r.name);
+				throw new Error(names.length > 0 ? `No running subagent "${params.name}". Running: ${names.join(", ")}` : "No subagents running.");
+			}
+			stop(run);
+			return {
+				content: [
+					{
+						type: "text",
+						text: `Stopping subagent ${run.name} (SIGTERM, SIGKILL after 5s). The run ends as stopped; its result arrives as a message.`,
 					},
 				],
 				details: { id: run.id, name: run.name },
