@@ -355,7 +355,7 @@ export default function (pi: ExtensionAPI) {
 		const footer: string[] = [];
 		if (run.error) footer.push(...wrap(theme.fg("error", run.error)).slice(0, 2));
 		if (run.sessionId) footer.push(theme.fg("dim", `pi --session ${run.sessionId}`));
-		const keys = run.status !== "running" ? "esc close" : armedStop ? "s again to stop · esc close" : "s stop · esc close";
+		const keys = run.status !== "running" ? "esc or click widget to close" : armedStop ? "s again to stop · esc or click widget to close" : "s stop · esc or click widget to close";
 		footer.push(theme.fg(armedStop ? "warning" : "dim", keys));
 
 		// The log fills what the overlay height leaves after header and footer.
