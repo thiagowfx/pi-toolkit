@@ -6,7 +6,9 @@
  * exported variables, SSH connections, and REPLs vanish between calls; this
  * extension keeps them alive. Actions: send (creates the session if needed,
  * writes input, returns incremental output), read (unread or tail), list,
- * kill, kill_all.
+ * kill, kill_all. send and read take waitFor, a regex: the call blocks until
+ * new output matches it, the session exits, or waitMs passes. One call
+ * replaces a loop of polls.
  *
  * - Real PTY through a Python bridge (pty.openpty), so programs see a real
  *   terminal: job control, line editing, and interactive prompts work.
@@ -38,6 +40,9 @@ const STATUS_KEY = "pty";
 
 const DEFAULT_MAX_BUFFER_BYTES = 512 * 1024;
 const DEFAULT_WAIT_MS = 400;
+const DEFAULT_WAIT_FOR_MS = 30_000;
+// CSI and OSC sequences, so a waitFor regex matches the text a person sees.
+const ANSI_RE = /\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
 const IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 
 // ---------------------------------------------------------------------------
@@ -324,6 +329,8 @@ interface PtyReadResult {
 	output: string;
 	totalBytes: number;
 	alive: boolean;
+	/** Set when the call had waitFor: true on a match, false on timeout, exit, or abort. */
+	matched?: boolean;
 }
 
 function padRight(text: string, width: number): string {
@@ -541,7 +548,7 @@ class PersistentPtyManager {
 		return this.toSessionInfo(session);
 	}
 
-	async send(id: string, input: string, waitMs?: number, raw = false): Promise<PtyReadResult> {
+	async send(id: string, input: string, waitMs?: number, raw = false, waitFor?: RegExp, signal?: AbortSignal): Promise<PtyReadResult> {
 		const session = this.sessions.get(id);
 		if (!session) {
 			throw new Error(`PTY session "${id}" does not exist.`);
@@ -552,16 +559,32 @@ class PersistentPtyManager {
 		// The trailing newline is right for shell commands but corrupts single
 		// keystrokes sent to a TUI (it arrives as an extra "\n" keypress).
 		const payload = raw || input.endsWith("\n") ? input : `${input}\n`;
+		// waitFor must not match output that was already there before this input.
+		const sentAtOffset = session.totalBytes;
 
 		if (session.alive && session.process.stdin && !session.process.stdin.destroyed) {
 			session.process.stdin.write(payload);
 		}
 
+		if (waitFor) {
+			const matched = await this.waitForMatch(session, waitFor, effectiveWaitMs, signal, sentAtOffset);
+			return { ...this.read(id, "unread"), matched };
+		}
 		if (effectiveWaitMs > 0 && session.alive) {
 			await this.waitForOutputOrSettle(session, effectiveWaitMs);
 		}
 
 		return this.read(id, "unread");
+	}
+
+	/** Waits for the unread output to match, then reads it like read("unread"). */
+	async readWhenMatched(id: string, waitFor: RegExp, waitMs: number, maxBytes?: number, signal?: AbortSignal): Promise<PtyReadResult> {
+		const session = this.sessions.get(id);
+		if (!session) {
+			throw new Error(`PTY session "${id}" does not exist.`);
+		}
+		const matched = await this.waitForMatch(session, waitFor, waitMs, signal, session.lastReadOffset);
+		return { ...this.read(id, "unread", maxBytes), matched };
 	}
 
 	read(id: string, mode: "unread" | "tail" = "unread", maxBytes?: number): PtyReadResult {
@@ -674,6 +697,43 @@ class PersistentPtyManager {
 		};
 	}
 
+	/** Output from fromOffset on (clamped to the ring buffer), without ANSI escapes. */
+	private textSince(session: PtySession, fromOffset: number): string {
+		const bytes = Math.max(0, session.totalBytes - fromOffset);
+		const start = Math.max(0, session.buffer.length - bytes);
+		return session.buffer.subarray(start).toString("utf-8").replace(ANSI_RE, "");
+	}
+
+	private waitForMatch(session: PtySession, pattern: RegExp, waitMs: number, signal: AbortSignal | undefined, fromOffset: number): Promise<boolean> {
+		return new Promise((resolvePromise) => {
+			const test = () => {
+				return pattern.test(this.textSince(session, fromOffset));
+			};
+			if (test()) return resolvePromise(true);
+			if (!session.alive || signal?.aborted) return resolvePromise(false);
+
+			let done = false;
+			const finish = (matched: boolean) => {
+				if (done) return;
+				done = true;
+				clearTimeout(timer);
+				session.dataListeners.delete(onData);
+				session.exitListeners.delete(onExit);
+				signal?.removeEventListener("abort", onAbort);
+				resolvePromise(matched);
+			};
+			const onData = () => {
+				if (test()) finish(true);
+			};
+			const onExit = () => finish(test());
+			const onAbort = () => finish(false);
+			const timer = setTimeout(() => finish(false), waitMs);
+			session.dataListeners.add(onData);
+			session.exitListeners.add(onExit);
+			signal?.addEventListener("abort", onAbort, { once: true });
+		});
+	}
+
 	private waitForOutputOrSettle(session: PtySession, waitMs: number): Promise<void> {
 		return new Promise((resolvePromise) => {
 			let settled = false;
@@ -734,7 +794,18 @@ const Params = Type.Object({
 	mode: Type.Optional(
 		Type.Union([Type.Literal("unread"), Type.Literal("tail")], { description: "Read mode when action is 'read' (default: 'unread')" }),
 	),
-	waitMs: Type.Optional(Type.Number({ description: "Milliseconds to wait for output to settle when action is 'send' (default: 400)" })),
+	waitMs: Type.Optional(
+		Type.Number({
+			description:
+				"send: milliseconds to wait for output to settle (default: 400). With waitFor: the maximum wait, for send and read (default: 30000).",
+		}),
+	),
+	waitFor: Type.Optional(
+		Type.String({
+			description:
+				"send/read: a JavaScript regex (multiline flag on, ANSI escapes stripped). The call blocks until new output matches it (send: output after the input; read: unread output), the session exits, or waitMs passes. Use it instead of repeated polls. The terminal echoes the input, so the pattern must not match the echoed command: for 'make; echo DONE' wait for '^DONE$'.",
+		}),
+	),
 	maxBytes: Type.Optional(Type.Number({ description: "Optional maximum bytes to return when reading output" })),
 });
 
@@ -758,10 +829,22 @@ export default function persistentPtyExtension(pi: ExtensionAPI): void {
 			"Prefer the bash tool for one-off commands. Use pty_session only when state must survive across calls: cd, exported variables, SSH, REPLs, interactive debuggers, or programs that need a real terminal.",
 			"Sessions idle for 15 minutes are terminated automatically. Re-read with action 'read' instead of re-sending a command.",
 			"send appends a newline when the input lacks one. For single keystrokes into a TUI (arrows, Escape, letters), pass raw: true so no newline is added.",
+			"To wait for a slow program, make one call with waitFor (a regex for the prompt or the final line) and a waitMs budget. Do not poll with repeated empty sends or reads.",
 		],
 		parameters: Params,
-		async execute(_toolCallId, params: PtyParams, _signal, _onUpdate, ctx) {
+		async execute(_toolCallId, params: PtyParams, signal, _onUpdate, ctx) {
 			const action = params.action ?? "list";
+			let waitFor: RegExp | undefined;
+			if (typeof params.waitFor === "string" && params.waitFor.length > 0) {
+				try {
+					waitFor = new RegExp(params.waitFor, "m");
+				} catch (error) {
+					throw new Error(`Invalid waitFor regex: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			}
+			const waitForMs = typeof params.waitMs === "number" && params.waitMs >= 0 ? params.waitMs : DEFAULT_WAIT_FOR_MS;
+			const header = (res: PtyReadResult) =>
+				`[PTY ${res.id}] (alive=${res.alive}, total=${res.totalBytes}B${res.matched === undefined ? "" : `, waitFor=${res.matched ? "matched" : "not matched"}`})`;
 			const sessionId = typeof params.sessionId === "string" && params.sessionId.trim().length > 0 ? params.sessionId.trim() : "default";
 
 			if (action === "list") {
@@ -798,13 +881,16 @@ export default function persistentPtyExtension(pi: ExtensionAPI): void {
 			if (action === "read") {
 				const mode = params.mode === "tail" ? "tail" : "unread";
 				const maxBytes = typeof params.maxBytes === "number" && params.maxBytes > 0 ? params.maxBytes : undefined;
-				const res = manager.read(sessionId, mode, maxBytes);
+				const res =
+					waitFor && mode === "unread"
+						? await manager.readWhenMatched(sessionId, waitFor, waitForMs, maxBytes, signal)
+						: manager.read(sessionId, mode, maxBytes);
 				updateStatus(ctx);
 				return {
 					content: [
 						{
 							type: "text",
-							text: `[PTY ${res.id}] (alive=${res.alive}, total=${res.totalBytes}B)\n${res.output || "(empty)"}`,
+							text: `${header(res)}\n${res.output || "(empty)"}`,
 						},
 					],
 					details: res,
@@ -812,15 +898,15 @@ export default function persistentPtyExtension(pi: ExtensionAPI): void {
 			}
 
 			const input = typeof params.input === "string" ? params.input : "";
-			const waitMs = typeof params.waitMs === "number" && params.waitMs >= 0 ? params.waitMs : DEFAULT_WAIT_MS;
+			const waitMs = waitFor ? waitForMs : typeof params.waitMs === "number" && params.waitMs >= 0 ? params.waitMs : DEFAULT_WAIT_MS;
 			manager.createOrGet(sessionId, ctx?.cwd ?? process.cwd());
 			try {
-				const res = await manager.send(sessionId, input, waitMs, params.raw === true);
+				const res = await manager.send(sessionId, input, waitMs, params.raw === true, waitFor, signal);
 				return {
 					content: [
 						{
 							type: "text",
-							text: `[PTY ${res.id}] (alive=${res.alive}, total=${res.totalBytes}B)\n${res.output || "(no output)"}`,
+							text: `${header(res)}\n${res.output || "(no output)"}`,
 						},
 					],
 					details: res,
