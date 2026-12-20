@@ -470,7 +470,12 @@ function checkContentLoop(text: string): ContentLoopCheckResult {
 			contentStats.set(chunkHash, existingIndices);
 
 			if (isLoopDetectedForChunk(existingIndices, history)) {
-				return { isChantLoop: true, repeatedPreview: chunk.trim().replace(/\s+/g, " "), occurrences: existingIndices.length };
+				return {
+					isChantLoop: true,
+					// The preview reaches a UI notification, so control characters must go.
+					repeatedPreview: chunk.trim().replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/\s+/g, " "),
+					occurrences: existingIndices.length,
+				};
 			}
 		}
 	}
