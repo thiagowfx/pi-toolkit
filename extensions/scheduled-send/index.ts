@@ -23,12 +23,19 @@
  * to the next one. `/schedules` lists pending sends and cancels individual
  * ones; `/schedule-cancel` cancels all pending sends.
  *
+ * Pending sends persist as session entries (one snapshot of the list per
+ * change; the latest wins), so they survive /reload, /resume, and crashes.
+ * On session start the list is rebuilt and the timers re-armed. A send whose
+ * fire time passed while pi was down fires at once when it is less than
+ * 5 minutes overdue; older sends are dropped with a notification listing
+ * them, never fired silently.
+ *
  * While sends are pending, pi reports `working` over OSC 7501 instead of
  * `done` or `idle`, so herdr-app and other agent dashboards do not show the
  * session as finished. `blocked` and `error` reports pass through.
  */
 
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import {
 	matchesKey,
 	type ProgramStatus,
@@ -66,11 +73,32 @@ const clock = (t: number) => new Date(t).toTimeString().slice(0, 5);
 
 // Fallback for a fired send whose run never starts, so the status does not stay `working`.
 const RUN_START_GRACE_MS = 2000;
+// How overdue a send may be at rebuild time and still fire instead of being dropped.
+const OVERDUE_GRACE_MS = 5 * 60_000;
+
+const STATE_ENTRY_TYPE = "scheduled-send-state";
 
 interface PendingSend {
+	message: string;
 	fireAt: number;
 	timer: ReturnType<typeof setTimeout>;
 	preview: string;
+}
+
+interface PersistedSend {
+	message: string;
+	fireAt: number;
+}
+
+interface PersistedState {
+	version: 1;
+	sends: PersistedSend[];
+}
+
+function isStateEntry(entry: SessionEntry): entry is SessionEntry & { data: PersistedState } {
+	if (entry.type !== "custom" || entry.customType !== STATE_ENTRY_TYPE) return false;
+	const data = (entry as { data?: Partial<PersistedState> }).data;
+	return data?.version === 1 && Array.isArray(data.sends);
 }
 
 export default function (pi: ExtensionAPI) {
@@ -134,6 +162,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (_event, ctx) => {
 		hookProgramStatus(ctx);
+		rebuild(ctx);
 	});
 
 	pi.on("session_shutdown", async () => {
@@ -154,10 +183,93 @@ export default function (pi: ExtensionAPI) {
 		ctx.ui.setStatus("scheduled-send", `⏰ ${pending.length} scheduled, next in ${formatCountdown(remaining)} · /schedule-cancel to cancel`);
 	}
 
+	// Snapshot of the pending list; the latest entry wins on rebuild.
+	function persist() {
+		pi.appendEntry<PersistedState>(STATE_ENTRY_TYPE, {
+			version: 1,
+			sends: pending.map((p) => ({ message: p.message, fireAt: p.fireAt })),
+		});
+	}
+
 	function cancelEntry(entry: PendingSend) {
 		clearTimeout(entry.timer);
 		const index = pending.indexOf(entry);
-		if (index !== -1) pending.splice(index, 1);
+		if (index === -1) return;
+		pending.splice(index, 1);
+		persist();
+	}
+
+	function fire(entry: PendingSend, ctx: ExtensionContext) {
+		cancelEntry(entry);
+		updateStatus(ctx);
+		pi.sendUserMessage(entry.message, { deliverAs: "followUp" });
+		// Reporting pi's resting status now would flash `done` before the run reports
+		// `working`, and herdr-app treats `done` as finished.
+		if (pending.length > 0) {
+			reportProgramStatus();
+		} else {
+			const grace = setTimeout(() => {
+				if (pending.length === 0 && ctx.isIdle()) reportProgramStatus();
+			}, RUN_START_GRACE_MS);
+			if (typeof grace === "object" && "unref" in grace) grace.unref();
+		}
+	}
+
+	function arm(ctx: ExtensionContext, message: string, fireAt: number, delaySeconds: number) {
+		const entry = {} as PendingSend;
+		entry.message = message;
+		entry.fireAt = fireAt;
+		entry.preview = message.split("\n", 1)[0];
+		entry.timer = setTimeout(() => {
+			fire(entry, ctx);
+			ctx.ui.notify(`Scheduled message sent after ${formatDelay(delaySeconds)}`, "info");
+		}, Math.max(0, fireAt - Date.now()));
+		// Do not keep the process alive only for a pending timer.
+		if (typeof entry.timer === "object" && "unref" in entry.timer) entry.timer.unref();
+		pending.push(entry);
+		if (!ticker) {
+			ticker = setInterval(() => updateStatus(ctx), 1000);
+			if (typeof ticker === "object" && "unref" in ticker) ticker.unref();
+		}
+		updateStatus(ctx);
+		hookProgramStatus(ctx);
+		reportProgramStatus();
+	}
+
+	// Re-arms the sends persisted before a reload, resume, or crash. A send
+	// whose fire time passed while pi was down fires at once when it is barely
+	// overdue; older ones are dropped and listed, never fired silently.
+	function rebuild(ctx: ExtensionContext) {
+		const latest = ctx.sessionManager.getBranch().toReversed().find(isStateEntry);
+		if (!latest) return;
+		const now = Date.now();
+		let armed = 0;
+		let stateChanged = false;
+		const dropped: string[] = [];
+		for (const send of latest.data.sends) {
+			if (pending.some((p) => p.message === send.message && p.fireAt === send.fireAt)) continue;
+			const overdue = now - send.fireAt;
+			if (overdue < 0) {
+				arm(ctx, send.message, send.fireAt, Math.round(-overdue / 1000));
+				armed++;
+			} else if (overdue <= OVERDUE_GRACE_MS) {
+				pi.sendUserMessage(send.message, { deliverAs: "followUp" });
+				ctx.ui.notify(`Overdue scheduled message sent: ${send.message.split("\n", 1)[0]}`, "info");
+				stateChanged = true;
+			} else {
+				dropped.push(send.message.split("\n", 1)[0]);
+				stateChanged = true;
+			}
+		}
+		// Keep dropped and just-fired sends from coming back on the next reload.
+		if (stateChanged) persist();
+		if (armed > 0) ctx.ui.notify(`Restored ${armed} scheduled send${armed === 1 ? "" : "s"}`, "info");
+		if (dropped.length > 0) {
+			ctx.ui.notify(
+				`Dropped ${dropped.length} overdue scheduled send${dropped.length === 1 ? "" : "s"}:\n${dropped.map((d) => `  · ${d}`).join("\n")}`,
+				"warning",
+			);
+		}
 	}
 
 	// Schedules `text` for later delivery. Returns true when a send was armed.
@@ -185,35 +297,8 @@ export default function (pi: ExtensionAPI) {
 
 		if (!seconds || !message.trim()) return false;
 
-		const entry = {} as PendingSend;
-		entry.fireAt = Date.now() + seconds * 1000;
-		entry.preview = message.split("\n", 1)[0];
-		entry.timer = setTimeout(() => {
-			cancelEntry(entry);
-			updateStatus(ctx);
-			pi.sendUserMessage(message, { deliverAs: "followUp" });
-			ctx.ui.notify(`Scheduled message sent after ${formatDelay(seconds)}`, "info");
-			// Reporting pi's resting status now would flash `done` before the run reports
-			// `working`, and herdr-app treats `done` as finished.
-			if (pending.length > 0) {
-				reportProgramStatus();
-			} else {
-				const grace = setTimeout(() => {
-					if (pending.length === 0 && ctx.isIdle()) reportProgramStatus();
-				}, RUN_START_GRACE_MS);
-				if (typeof grace === "object" && "unref" in grace) grace.unref();
-			}
-		}, seconds * 1000);
-		// Do not keep the process alive only for a pending timer.
-		if (typeof entry.timer === "object" && "unref" in entry.timer) entry.timer.unref();
-		pending.push(entry);
-		if (!ticker) {
-			ticker = setInterval(() => updateStatus(ctx), 1000);
-			if (typeof ticker === "object" && "unref" in ticker) ticker.unref();
-		}
-		updateStatus(ctx);
-		hookProgramStatus(ctx);
-		reportProgramStatus();
+		arm(ctx, message, Date.now() + seconds * 1000, seconds);
+		persist();
 		ctx.ui.notify(`Scheduled: sending in ${formatDelay(seconds)}`, "info");
 		return true;
 	}
