@@ -136,16 +136,19 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (sub === "pop") {
+				// Print and JSON modes have no editor to put the text in; popping would lose it.
+				if (!ctx.hasUI) {
+					console.error("/stash pop needs an editor (TUI or RPC)");
+					return;
+				}
 				const popped = state.stack.pop();
 				if (popped === undefined) {
 					ctx.ui.notify("Stash is empty", "info");
 					return;
 				}
 				persist(ctx);
-				if (ctx.mode === "tui") {
-					const current = ctx.ui.getEditorText();
-					ctx.ui.setEditorText(current.trim() ? `${current}\n${popped}` : popped);
-				}
+				const current = ctx.ui.getEditorText();
+				ctx.ui.setEditorText(current.trim() ? `${current}\n${popped}` : popped);
 				ctx.ui.notify(`Popped stash (${state.stack.length} left)`, "info");
 				return;
 			}
