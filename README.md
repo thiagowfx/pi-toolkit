@@ -13,7 +13,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `double-paste` | Second paste expands collapsed `[paste #N]` markers inline | `paste again to expand` hint |
 | `dream` | Weekly: starts the `dream` skill headless in the background to consolidate an Obsidian agent journal | `dreaming` while a run is active |
 | `goal` | `/goal <condition>`: keeps the agent working until a model judges the condition met | `◎ goal <elapsed>` |
-| `loop-guard` | Detects tool-call cycles, read thrash, repeated errors, and repeated prose; warns the model, then blocks the call | none |
+| `loop-guard` | Detects tool-call cycles, read thrash, repeated errors, and repeated prose; warns the model, blocks the call, aborts a mid-stream chant | none |
 | `persistent-pty` | `pty_session` tool: stateful interactive PTY sessions (shell/REPL/SSH) that survive across turns; `waitFor` blocks until the output matches a regex | `PTY: N active` |
 | `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
 | `powerline-status` | Powerline footer: model, thinking level, cwd, git branch, context, cache, cost | replaces the footer |
@@ -157,7 +157,8 @@ Loop & Chant Guard module of chenglong-liu/pi-toolkit.
 - **Error stagnation:** a tool fails with the same error again, even with
   small argument changes.
 - **Chant loops:** a 50-char piece of assistant text or thinking repeats 10+
-  times. The next model call gets a warning message.
+  times. Detection runs mid-stream, so a degenerate generation is aborted as
+  soon as the loop is visible; the next model call gets a warning message.
 - Tiers by repeat count: 3x warning and 4x elevated append a loop report to
   the tool result, 6x critical also notifies, 8x blocks the call. With a UI,
   a dialog can allow one more attempt; after 60 s it blocks on its own.

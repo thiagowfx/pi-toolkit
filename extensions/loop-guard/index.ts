@@ -14,7 +14,9 @@
  *   arguments change a little or read-only calls come in between.
  * - Chant loops: a 50-char window of assistant prose or thinking that repeats 10+ times
  *   at a short, periodic distance. Code fences, lists, tables, and headings reset it.
- *   The next LLM call gets a warning message appended.
+ *   Detection runs mid-stream (message_update): the run is aborted as soon as the loop
+ *   is visible, instead of after the degenerate message completes. The next LLM call
+ *   gets a warning message appended.
  *
  * Four tiers, by repeat count:
  * - 3x warning, 4x elevated: a loop analysis report is appended to the tool result.
@@ -43,6 +45,9 @@ type LoopKind = "single" | "cycle" | "stagnation" | "read_thrash";
 const CONTENT_CHUNK_SIZE = 50;
 const CONTENT_LOOP_THRESHOLD = 10;
 const MAX_CONTENT_HISTORY_CHARS = 20000;
+// Mid-stream scans run only after this much new text, since message_update handlers are
+// awaited in stream order and a scan per token would delay the stream.
+const STREAM_SCAN_MIN_CHARS = 128;
 
 const THRESHOLDS = { warning: 3, elevated: 4, critical: 6, blocked: 8 };
 const MAX_CYCLE_PERIOD = 8;
@@ -424,76 +429,130 @@ function isLoopDetectedForChunk(existingIndices: readonly number[], history: str
 	return periods.size <= Math.floor(CONTENT_LOOP_THRESHOLD / 2);
 }
 
-/** Port of the gemini-cli LoopDetectionService content check. */
-function checkContentLoop(text: string): ContentLoopCheckResult {
-	if (!text || text.length < CONTENT_CHUNK_SIZE * 2) return { isChantLoop: false };
+/** A detected chant loop. The preview reaches a UI notification, so control characters go. */
+interface ChantHit {
+	repeatedPreview: string;
+	occurrences: number;
+}
 
-	let history = "";
-	let lastIndex = 0;
-	let inCodeBlock = false;
-	const contentStats = new Map<string, number[]>();
+/**
+ * Incremental chant detector, a stateful port of the gemini-cli LoopDetectionService
+ * content check. Feed text as it streams; the scan state carries over, so a mid-stream
+ * check costs only the new text. Lines are classified from their current content, which
+ * is safe for streaming: every reset pattern (fence, heading, list, table, rule) shows
+ * in the first characters of the line.
+ */
+class ChantTracker {
+	private history = "";
+	private lastIndex = 0;
+	private inCodeBlock = false;
+	private contentStats = new Map<string, number[]>();
+	private pendingLine = "";
+	private pendingLineConsumed = 0;
 
-	const resetTracking = () => {
-		history = "";
-		lastIndex = 0;
-		contentStats.clear();
-	};
-
-	const truncateHistoryIfNeeded = () => {
-		if (history.length <= MAX_CONTENT_HISTORY_CHARS) return;
-		const truncateLength = history.length - MAX_CONTENT_HISTORY_CHARS;
-		history = history.slice(truncateLength);
-		lastIndex = Math.max(0, lastIndex - truncateLength);
-		for (const [hash, oldIndices] of contentStats.entries()) {
-			const adjusted = oldIndices.map((idx) => idx - truncateLength).filter((idx) => idx >= 0);
-			if (adjusted.length > 0) contentStats.set(hash, adjusted);
-			else contentStats.delete(hash);
+	/** Feed streamed text. Returns the hit on the first detected chant loop. */
+	append(text: string): ChantHit | null {
+		this.pendingLine += text;
+		for (;;) {
+			const nl = this.pendingLine.indexOf("\n");
+			const complete = nl >= 0;
+			let line = complete ? this.pendingLine.slice(0, nl) : this.pendingLine;
+			if (complete && line.endsWith("\r")) line = line.slice(0, -1);
+			const hit = this.processLine(line, complete);
+			if (hit) return hit;
+			if (!complete) return null;
+			this.pendingLine = this.pendingLine.slice(nl + 1);
+			this.pendingLineConsumed = 0;
 		}
-	};
+	}
 
-	for (const line of text.split(/\r?\n/)) {
+	/** Process the trailing partial line as complete. Call when the message ends. */
+	finish(): ChantHit | null {
+		let line = this.pendingLine;
+		if (line.endsWith("\r")) line = line.slice(0, -1);
+		this.pendingLine = "";
+		this.pendingLineConsumed = 0;
+		return this.processLine(line, true);
+	}
+
+	private resetTracking(): void {
+		this.history = "";
+		this.lastIndex = 0;
+		this.contentStats.clear();
+	}
+
+	private truncateHistoryIfNeeded(): void {
+		if (this.history.length <= MAX_CONTENT_HISTORY_CHARS) return;
+		const truncateLength = this.history.length - MAX_CONTENT_HISTORY_CHARS;
+		this.history = this.history.slice(truncateLength);
+		this.lastIndex = Math.max(0, this.lastIndex - truncateLength);
+		for (const [hash, oldIndices] of this.contentStats.entries()) {
+			const adjusted = oldIndices.map((idx) => idx - truncateLength).filter((idx) => idx >= 0);
+			if (adjusted.length > 0) this.contentStats.set(hash, adjusted);
+			else this.contentStats.delete(hash);
+		}
+	}
+
+	private processLine(line: string, complete: boolean): ChantHit | null {
 		const fenceMatches = line.match(/```/g);
 		if (fenceMatches) {
-			resetTracking();
-			if (fenceMatches.length % 2 === 1) inCodeBlock = !inCodeBlock;
-			continue;
+			this.resetTracking();
+			// Fence-line text never enters the history; the parity toggle waits for the
+			// complete line, so a fence split across chunks is not double-counted.
+			this.pendingLineConsumed = line.length;
+			if (complete && fenceMatches.length % 2 === 1) this.inCodeBlock = !this.inCodeBlock;
+			return null;
 		}
-		if (inCodeBlock) continue;
+		if (this.inCodeBlock) {
+			this.pendingLineConsumed = line.length;
+			return null;
+		}
 
 		const trimmed = line.trim();
 		if (isStructuralMarkdownLine(trimmed)) {
-			resetTracking();
-			continue;
+			this.resetTracking();
+			this.pendingLineConsumed = line.length;
+			return null;
 		}
 		if (trimmed.length === 0) {
-			if (history.length > 0) history += "\n";
-			continue;
+			// A partial blank line may yet gain content; only a complete one is a separator.
+			if (complete && this.history.length > 0) this.history += "\n";
+			return null;
 		}
 
-		history += history.length > 0 ? `\n${line}` : line;
-		truncateHistoryIfNeeded();
+		const newText = line.slice(this.pendingLineConsumed);
+		if (newText.length === 0) return null;
+		this.history += this.pendingLineConsumed === 0 && this.history.length > 0 ? `\n${newText}` : newText;
+		this.pendingLineConsumed = line.length;
+		this.truncateHistoryIfNeeded();
 
-		while (lastIndex + CONTENT_CHUNK_SIZE <= history.length) {
-			const currentIndex = lastIndex;
-			const chunk = history.slice(currentIndex, currentIndex + CONTENT_CHUNK_SIZE);
-			lastIndex += 1;
+		while (this.lastIndex + CONTENT_CHUNK_SIZE <= this.history.length) {
+			const currentIndex = this.lastIndex;
+			const chunk = this.history.slice(currentIndex, currentIndex + CONTENT_CHUNK_SIZE);
+			this.lastIndex += 1;
 
 			const chunkHash = createHash("sha256").update(chunk).digest("hex").slice(0, 16);
-			const existingIndices = contentStats.get(chunkHash) ?? [];
+			const existingIndices = this.contentStats.get(chunkHash) ?? [];
 			existingIndices.push(currentIndex);
-			contentStats.set(chunkHash, existingIndices);
+			this.contentStats.set(chunkHash, existingIndices);
 
-			if (isLoopDetectedForChunk(existingIndices, history)) {
+			if (isLoopDetectedForChunk(existingIndices, this.history)) {
 				return {
-					isChantLoop: true,
-					// The preview reaches a UI notification, so control characters must go.
 					repeatedPreview: chunk.trim().replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").replace(/\s+/g, " "),
 					occurrences: existingIndices.length,
 				};
 			}
 		}
+		return null;
 	}
-	return { isChantLoop: false };
+}
+
+function checkContentLoop(text: string): ContentLoopCheckResult {
+	if (!text || text.length < CONTENT_CHUNK_SIZE * 2) return { isChantLoop: false };
+	const tracker = new ChantTracker();
+	const hit = tracker.append(text) ?? tracker.finish();
+	if (!hit) return { isChantLoop: false };
+	return { isChantLoop: true, repeatedPreview: hit.repeatedPreview, occurrences: hit.occurrences };
 }
 
 interface AssistantMessageCandidate {
@@ -503,13 +562,13 @@ interface AssistantMessageCandidate {
 	content?: unknown;
 }
 
-/** Text blocks and thinking blocks, checked separately. */
-function extractAssistantProseSegments(message: unknown): string[] {
-	if (!message || typeof message !== "object") return [];
+/** Text block and thinking block contents, kept separate. */
+function extractAssistantSegmentTexts(message: unknown): { text?: string; thinking?: string } {
+	if (!message || typeof message !== "object") return {};
 	const msg = message as AssistantMessageCandidate;
-	if (msg.role !== "assistant") return [];
-	if (typeof msg.content === "string") return msg.content.trim().length > 0 ? [msg.content] : [];
-	if (!Array.isArray(msg.content)) return [];
+	if (msg.role !== "assistant") return {};
+	if (typeof msg.content === "string") return msg.content.trim().length > 0 ? { text: msg.content } : {};
+	if (!Array.isArray(msg.content)) return {};
 
 	const textParts: string[] = [];
 	const thinkingParts: string[] = [];
@@ -519,10 +578,15 @@ function extractAssistantProseSegments(message: unknown): string[] {
 		if (block.type === "text" && typeof block.text === "string" && block.text.length > 0) textParts.push(block.text);
 		else if (block.type === "thinking" && typeof block.thinking === "string" && block.thinking.length > 0) thinkingParts.push(block.thinking);
 	}
-	const segments: string[] = [];
-	if (textParts.length > 0) segments.push(textParts.join("\n"));
-	if (thinkingParts.length > 0) segments.push(thinkingParts.join("\n"));
+	const segments: { text?: string; thinking?: string } = {};
+	if (textParts.length > 0) segments.text = textParts.join("\n");
+	if (thinkingParts.length > 0) segments.thinking = thinkingParts.join("\n");
 	return segments;
+}
+
+function extractAssistantProseSegments(message: unknown): string[] {
+	const segments = extractAssistantSegmentTexts(message);
+	return [segments.text, segments.thinking].filter((s): s is string => s !== undefined);
 }
 
 interface PendingChantWarning {
@@ -578,28 +642,33 @@ export default function (pi: ExtensionAPI) {
 		inspectedMessages = new WeakSet<object>();
 	};
 
+	const queueChantWarning = (message: unknown, occurrences: number): void => {
+		const msg = message as AssistantMessageCandidate;
+		pendingChantWarning = {
+			triggerMessage: msg,
+			proseSignature: extractAssistantProseSegments(message).join("\n"),
+			// The repeated text stays out of the warning, so the model does not read it again.
+			text: `[loop-guard · SYSTEM WARNING] Previous assistant turn entered a repetitive text generation loop (${occurrences}x repeated chunk). Do NOT repeat text or thinking blocks; summarize concisely and change strategy.`,
+			...(typeof msg.responseId === "string" && msg.responseId.length > 0 ? { responseId: msg.responseId } : {}),
+			...(typeof msg.timestamp === "number" && Number.isFinite(msg.timestamp) ? { timestamp: msg.timestamp } : {}),
+		};
+	};
+
 	// turn_end and agent_end both carry the message; the WeakSet keeps it to one check.
 	const inspectAssistantMessage = (message: unknown, ctx: ExtensionContext): void => {
 		if (!message || typeof message !== "object") return;
 		if (inspectedMessages.has(message)) return;
 		inspectedMessages.add(message);
+		// A mid-stream abort already queued a warning for this message; do not re-notify.
+		if (pendingChantWarning && matchesPendingChantTrigger(message as AssistantMessageCandidate, pendingChantWarning)) return;
 
-		const segments = extractAssistantProseSegments(message);
-		for (const segment of segments) {
+		for (const segment of extractAssistantProseSegments(message)) {
 			const check = checkContentLoop(segment);
 			if (!check.isChantLoop) continue;
 			const occurrences = check.occurrences ?? CONTENT_LOOP_THRESHOLD;
 			const preview = check.repeatedPreview ?? "repetitive prose/thinking block";
 			notify(ctx, `loop-guard: repetitive text generation loop (${occurrences}x): "${preview.slice(0, 60)}"`);
-			const msg = message as AssistantMessageCandidate;
-			pendingChantWarning = {
-				triggerMessage: msg,
-				proseSignature: segments.join("\n"),
-				// The repeated text stays out of the warning, so the model does not read it again.
-				text: `[loop-guard · SYSTEM WARNING] Previous assistant turn entered a repetitive text generation loop (${occurrences}x repeated chunk). Do NOT repeat text or thinking blocks; summarize concisely and change strategy.`,
-				...(typeof msg.responseId === "string" && msg.responseId.length > 0 ? { responseId: msg.responseId } : {}),
-				...(typeof msg.timestamp === "number" && Number.isFinite(msg.timestamp) ? { timestamp: msg.timestamp } : {}),
-			};
+			queueChantWarning(message, occurrences);
 			break;
 		}
 	};
@@ -628,6 +697,44 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("agent_end", (event, ctx) => {
 		for (const msg of event.messages) inspectAssistantMessage(msg, ctx);
+	});
+
+	// Mid-stream chant check: aborts a degenerate generation instead of waiting for the
+	// looping message to complete. A completed message is still checked at turn_end.
+	interface StreamChantSlot {
+		tracker: ChantTracker;
+		fed: number;
+	}
+	const streamChant = new WeakMap<object, { text: StreamChantSlot; thinking: StreamChantSlot }>();
+
+	pi.on("message_update", (event, ctx) => {
+		const message = event.message;
+		if (!message || typeof message !== "object" || (message as AssistantMessageCandidate).role !== "assistant") return;
+		let slots = streamChant.get(message);
+		if (!slots) {
+			slots = { text: { tracker: new ChantTracker(), fed: 0 }, thinking: { tracker: new ChantTracker(), fed: 0 } };
+			streamChant.set(message, slots);
+		}
+		const segments = extractAssistantSegmentTexts(message);
+		for (const slot of ["text", "thinking"] as const) {
+			const content = segments[slot];
+			if (content === undefined) continue;
+			const state = slots[slot];
+			if (content.length < state.fed) {
+				state.tracker = new ChantTracker();
+				state.fed = 0;
+			}
+			const newText = content.slice(state.fed);
+			if (newText.length < STREAM_SCAN_MIN_CHARS) continue;
+			state.fed = content.length;
+			const hit = state.tracker.append(newText);
+			if (!hit) continue;
+			notify(ctx, `loop-guard: repetitive generation loop (${hit.occurrences}x) mid-stream, aborting: "${hit.repeatedPreview.slice(0, 60)}"`, "error");
+			inspectedMessages.add(message);
+			queueChantWarning(message, hit.occurrences);
+			ctx.abort();
+			return;
+		}
 	});
 
 	pi.on("context", (event) => {
