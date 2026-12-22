@@ -4,10 +4,26 @@ default:
 
 # The dream recipes run the dream extension's commands headless: no model call, no session file.
 
-# Show the dream status: last dream, window, due or not
+# Show the dream status: last dream, window, due or not. --now starts a run, same as dream-run (other args pass through)
 [group('dream')]
-dream:
-    @pi -p --no-session /dream
+dream *args:
+    #!/bin/sh
+    set -eu
+    now=0
+    rest=''
+    set -- {{ args }}
+    for a in "$@"; do
+      case "$a" in
+        --now) now=1 ;;
+        *) rest="$rest $a" ;;
+      esac
+    done
+    if [ "$now" = 1 ]; then
+      # intentional word splitting on $rest
+      exec just dream-run $rest
+    fi
+    [ -z "$rest" ] || { echo "dream: unknown arguments:$rest (did you mean --now?)" >&2; exit 1; }
+    pi -p --no-session /dream
 
 # Show the batches the next dream would run, without starting it
 [group('dream')]
@@ -36,6 +52,7 @@ dream-run *args:
     [ "$watch" = 0 ] || exec node extensions/dream/log.ts
 
 # Follow a dream run live (newest by default): steps, tool calls, edits, errors, cost. --once prints and exits
+alias dream-tail := dream-log
 [group('dream')]
 dream-log *args:
     @node extensions/dream/log.ts {{ args }}
