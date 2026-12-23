@@ -8,6 +8,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | --- | --- | --- |
 | `alias` | `/clear` for `/new`, `/rename` for `/name` (shows current name with no argument) | none |
 | `ask-user-question` | `ask_user_question` tool: the model asks 1-4 multiple-choice questions in one dialog | none |
+| `absorb` | `/absorb` runs the absorb skill now; auto mode files the turn's learnings into the Obsidian journal after every run on its own | `✎ absorb` |
 | `awake-guard` | Keeps the Mac awake (caffeinate) while the agent runs a turn | none |
 | `btw` | `/btw <question>` asks a side question; the answer shows in a widget above the editor and never enters the conversation | none (widget above the editor) |
 | `double-paste` | Second paste expands collapsed `[paste #N]` markers inline | `paste again to expand` hint |
@@ -99,6 +100,31 @@ dialog of 1-4 questions with 2-4 options each.
   subagents) do not see the tool.
 - About 500 lines; the rpiv package is about 6,600. Dropped: notes, the
   submit/review tab, collapse mode, i18n, the config file, and the event bus.
+
+### absorb
+
+Files the session's learnings into the Obsidian journal, by command or on
+its own after every run.
+
+- `/absorb [args]` runs absorb now: it fires the absorb skill as a user
+  message, with the args appended (`/absorb <url>` works like
+  `/skill:absorb <url>`).
+  `/absorb auto` (or `on`) turns auto mode on, `/absorb off` turns it off.
+  Auto mode starts off; turn it on for knowledge sessions.
+- In auto mode, when a run started by a user prompt is about to settle, the
+  extension appends a hidden absorb reminder and requests one continuation.
+  The agent updates the session note and the matching topic notes per its
+  journal instructions, or replies with one short line when the turn taught
+  nothing worth keeping.
+- The reminder fires once per prompt; the continuation it starts does not
+  re-arm, so there is no loop. Aborted runs (`Esc`) never absorb. An
+  absorb-now run does not trigger auto mode: the skill already absorbed.
+- The toggle persists in the session, so a resumed session keeps it.
+- Auto mode costs one full model request per run; on a chatty session with
+  little to file, `/absorb off` turns it off.
+- `/absorb` takes fixed subcommand words by user request, against the
+  one-command-per-action convention in `AGENTS.md`.
+- Does nothing in subagent and dream children.
 
 ### btw
 

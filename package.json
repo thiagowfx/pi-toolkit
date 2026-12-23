@@ -14,6 +14,7 @@
     "extensions": [
       "./extensions/alias/index.ts",
       "./extensions/ask-user-question/index.ts",
+      "./extensions/absorb/index.ts",
       "./extensions/btw/index.ts",
       "./extensions/awake-guard/index.ts",
       "./extensions/double-paste/index.ts",
