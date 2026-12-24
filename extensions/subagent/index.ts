@@ -19,6 +19,20 @@
  * Run records persist in the session, so /subagents still lists past runs
  * after /reload or /resume; a run live at shutdown comes back as stopped.
  *
+ * When this session runs inside herdr (`HC_TERMINAL_ID` is set and `hc` is
+ * on PATH), the child starts through `hc run` instead: herdr-core records
+ * this session's terminal as its parent and shows it as a helper under this
+ * agent's tab (`terminal.peek` opens the live event stream). hc terminals do
+ * not inherit this process's environment, so the child gets it through a
+ * 0600 env file that a shell wrapper sources (minus the parent sandbox's own
+ * proxy/CA wiring, which a child outside that sandbox cannot use); the file
+ * is deleted when the run ends. The wrapper tees the child's JSON event
+ * stream to a logfile the extension polls: `hc run`'s foreground relay keeps
+ * only the last ~1000 lines, so a pipe loses long runs. The terminal's
+ * state gives the exit (`hc get`); `hc kill <name>` stops it (SIGTERM to the
+ * hc client only detaches). Children also end when this session's program
+ * exits (herdr-core's default parent lifetime).
+ *
  * A minimal take on https://github.com/nicobailon/pi-subagents (MIT): one
  * background mode, no agent definitions, chains, or workflows.
  * Children load the same package, so a child can open its own `pty_session`
@@ -28,9 +42,10 @@
 
  */
 
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
-import { basename } from "node:path";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { getMarkdownTheme, type ExtensionAPI, type ExtensionContext, type SessionEntry, type Theme } from "@earendil-works/pi-coding-agent";
 import {
@@ -48,6 +63,7 @@ import {
 import { Type } from "typebox";
 
 const CHILD_ENV = "PI_SUBAGENT_CHILD";
+const HC_ENV = "HC_TERMINAL_ID";
 const MESSAGE_TYPE = "subagent-result";
 const START_TYPE = "subagent-start";
 const RUN_ENTRY_TYPE = "subagent-run";
@@ -105,6 +121,12 @@ interface Run {
 	log: string[];
 	stopRequested?: boolean;
 	proc?: ChildProcess;
+	/** Set when the child runs through `hc run` as a herdr sub-agent. */
+	herdr?: boolean;
+	/** Env file the herdr wrapper sources; deleted when the run ends. */
+	envFile?: string;
+	/** The herdr child's teed JSON event stream; polled by watchHerdr. */
+	logFile?: string;
 }
 
 interface ResultDetails {
@@ -174,6 +196,115 @@ function piInvocation(args: string[]): { command: string; args: string[] } {
 		return { command: process.execPath, args };
 	}
 	return { command: "pi", args };
+}
+
+// True inside herdr when hc is callable. Checked once per process: the answer
+// does not change within a session.
+let herdr: boolean | undefined;
+function useHerdr(): boolean {
+	herdr ??= Boolean(process.env[HC_ENV]) && spawnSync("hc", ["--version"], { stdio: "ignore" }).status === 0;
+	return herdr;
+}
+
+const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+
+// hc terminals get a fresh login environment, not this process's. The wrapper
+// sources this file so the child sees the same env a direct spawn would get.
+// hc terminals get a fresh login environment, not this process's. The wrapper
+// sources this file so the child sees the same env a direct spawn would get.
+// Inside the sandbox the env also holds the sandbox's own proxy, CA and SSH
+// wiring; a herdr child runs outside the sandbox and its own sandbox instance
+// rejects those, so they stay out.
+const SANDBOX_ENV = new Set([
+	"PI_SANDBOX_PROXY",
+	"__IPC_PARENT",
+	"HTTP_PROXY",
+	"HTTPS_PROXY",
+	"ALL_PROXY",
+	"NO_PROXY",
+	"http_proxy",
+	"https_proxy",
+	"all_proxy",
+	"no_proxy",
+	"SSL_CERT_FILE",
+	"NODE_EXTRA_CA_CERTS",
+	"NODE_USE_ENV_PROXY",
+	"GIT_SSH_COMMAND",
+]);
+
+function writeEnvFile(): string {
+	const dir = mkdtempSync(join(tmpdir(), "pi-subagent-"));
+	const file = join(dir, "env");
+	const sandboxed = Boolean(process.env.PI_SANDBOX_PROXY ?? process.env.DEADBOLT_PROXY);
+	const env = { ...process.env, [CHILD_ENV]: "1" };
+	const lines: string[] = [];
+	for (const [key, value] of Object.entries(env)) {
+		if (value === undefined || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+		if (sandboxed && (SANDBOX_ENV.has(key) || key.startsWith("DEADBOLT_"))) continue;
+		lines.push(`export ${key}=${shellQuote(value)}`);
+	}
+	writeFileSync(file, `${lines.join("\n")}\n`, { mode: 0o600 });
+	return file;
+}
+
+// The herdr child's event stream is its teed logfile; the terminal's state is
+// the child's. Poll both: hc has no stream follow, and the foreground relay
+// keeps only a scrollback window.
+function watchHerdr(run: Run, finish: (status: Status, error?: string) => void, onEvent: (line: string) => void): void {
+	const logFile = run.logFile!;
+	let offset = 0;
+	let buffer = "";
+	let misses = 0;
+	const drain = () => {
+		let fd: number;
+		try {
+			fd = openSync(logFile, "r");
+		} catch {
+			return;
+		}
+		try {
+			const size = fstatSync(fd).size;
+			if (size > offset) {
+				const chunk = Buffer.alloc(size - offset);
+				readSync(fd, chunk, 0, chunk.length, offset);
+				offset = size;
+				const lines = (buffer + chunk.toString()).split("\n");
+				buffer = lines.pop() ?? "";
+				for (const line of lines) onEvent(line);
+			}
+		} finally {
+			closeSync(fd);
+		}
+	};
+	const timer = setInterval(() => {
+		drain();
+		const res = spawnSync("hc", ["get", run.name], { encoding: "utf8", timeout: 5000 });
+		if (res.status !== 0 || !res.stdout) {
+			// A terminal that vanishes mid-run (hc rm, core restart) would hang the run.
+			if (++misses >= 10) {
+				clearInterval(timer);
+				finish("failed", "herdr terminal lost");
+			}
+			return;
+		}
+		misses = 0;
+		let term: { state?: string; exit_code?: number | null; signal?: number | null };
+		try {
+			term = JSON.parse(res.stdout);
+		} catch {
+			return;
+		}
+		if (term.state !== "finished") return;
+		drain();
+		if (buffer.trim()) onEvent(buffer);
+		clearInterval(timer);
+		if (run.stopRequested) finish("stopped", "stopped by user");
+		else if (term.signal) finish("stopped", `terminated by signal ${term.signal}`);
+		else if (term.exit_code) finish("failed", `exit code ${term.exit_code}: ${oneLine(run.stderr, 500)}`);
+		else if (run.error) finish("failed", run.error);
+		else finish("completed");
+	}, 1000);
+	timer.unref();
 }
 
 function oneLine(text: string, max: number): string {
@@ -481,6 +612,7 @@ export default function (pi: ExtensionAPI) {
 			run.error = error;
 			run.endedAt = Date.now();
 			run.proc = undefined;
+			if (run.envFile) rmSync(dirname(run.envFile), { recursive: true, force: true });
 			if (active) pi.appendEntry<RunRecord>(RUN_ENTRY_TYPE, runRecord(run));
 			refreshWidget();
 			deliver(run);
@@ -500,6 +632,8 @@ export default function (pi: ExtensionAPI) {
 			try {
 				event = JSON.parse(line);
 			} catch {
+				// In herdr mode hc merges the child's stderr into stdout.
+				if (run.herdr) run.stderr = (run.stderr + line + "\n").slice(-4000);
 				return;
 			}
 			if (event.type === "session" && event.id) run.sessionId = event.id;
@@ -537,16 +671,43 @@ export default function (pi: ExtensionAPI) {
 		const invocation = piInvocation(args);
 		let proc: ChildProcess;
 		try {
-			proc = spawn(invocation.command, invocation.args, {
-				cwd: ctx.cwd,
-				env: { ...process.env, [CHILD_ENV]: "1" },
-				stdio: ["ignore", "pipe", "pipe"],
-			});
+			if (useHerdr()) {
+				run.herdr = true;
+				run.envFile = writeEnvFile();
+				run.logFile = join(dirname(run.envFile), "events.jsonl");
+				proc = spawn("hc", [
+					"run", "--bg", "--name", run.name, "--label", "pi.subagent=1", "--no-notify",
+					"--cwd", ctx.cwd, "--",
+					"/bin/zsh", "-c",
+					'. "$1"; shift; log="$1"; shift; "$@" 2>&1 | /usr/bin/tee "$log"; exit ${pipestatus[1]}',
+					"zsh", run.envFile, run.logFile, invocation.command, ...invocation.args,
+				], { cwd: ctx.cwd, stdio: ["ignore", "ignore", "pipe"] });
+			} else {
+				proc = spawn(invocation.command, invocation.args, {
+					cwd: ctx.cwd,
+					env: { ...process.env, [CHILD_ENV]: "1" },
+					stdio: ["ignore", "pipe", "pipe"],
+				});
+			}
 		} catch (error) {
 			finish("failed", `spawn failed: ${error instanceof Error ? error.message : String(error)}`);
 			return run;
 		}
 		run.proc = proc;
+		proc.on("error", (error) => finish("failed", `spawn failed: ${error.message}`));
+
+		if (run.herdr) {
+			proc.stderr?.on("data", (chunk: Buffer) => {
+				run.stderr = (run.stderr + chunk.toString()).slice(-4000);
+			});
+			proc.on("close", (code) => {
+				// The hc client returns once the terminal exists; the terminal is the child.
+				if (code !== 0) finish("failed", `hc run failed: ${oneLine(run.stderr, 500)}`);
+				else watchHerdr(run, finish, onEvent);
+			});
+			refreshWidget();
+			return run;
+		}
 
 		let buffer = "";
 		proc.stdout?.on("data", (chunk: Buffer) => {
@@ -557,7 +718,6 @@ export default function (pi: ExtensionAPI) {
 		proc.stderr?.on("data", (chunk: Buffer) => {
 			run.stderr = (run.stderr + chunk.toString()).slice(-4000);
 		});
-		proc.on("error", (error) => finish("failed", `spawn failed: ${error.message}`));
 		proc.on("close", (code, signal) => {
 			if (buffer.trim()) onEvent(buffer);
 			if (run.stopRequested) finish("stopped", "stopped by user");
@@ -574,6 +734,11 @@ export default function (pi: ExtensionAPI) {
 	const stop = (run: Run) => {
 		if (run.status !== "running" || !run.proc) return;
 		run.stopRequested = true;
+		if (run.herdr) {
+			// The terminal is the child; SIGTERM to the hc client only detaches.
+			spawn("hc", ["kill", run.name], { stdio: "ignore" }).on("error", () => {});
+			return;
+		}
 		const proc = run.proc;
 		proc.kill("SIGTERM");
 		const timer = setTimeout(() => {

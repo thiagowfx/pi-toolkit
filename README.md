@@ -216,6 +216,10 @@ the main session.
   so the model knows about the run.
 - **Transcript:** each child saves its session, named `subagent: <task>`.
   Open it with `pi --session <id>` (the id is in the result message).
+- **Herdr:** inside a herdr terminal, the child starts through `hc run` and
+  shows as a helper under the agent's tab, named after the run (`heron-1`).
+  Peek at it with `terminal.peek`; stop works through `hc kill`. Outside
+  herdr the child is a plain background process.
 - The child uses the current model and thinking level, unless the tool call
   names a `model`. Child usage counts toward the session cost.
 - The child cannot see the conversation; the task must be self-contained.
