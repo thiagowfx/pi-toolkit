@@ -248,7 +248,7 @@ the main session.
   names a `model`. Child usage counts toward the session cost.
 - The child cannot see the conversation; the task must be self-contained.
 - Children stop when the session shuts down (quit, `/new`, `/resume`,
-  `/reload`). At most 8 run at once, and a session can start 32 in total
+  `/reload`). At most 6 run at once, and a session can start 24 in total
   (finished runs count; `/new` resets the count). Children cannot spawn
   subagents.
 - A minimal take on

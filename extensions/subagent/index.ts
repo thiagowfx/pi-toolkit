@@ -80,9 +80,9 @@ const PEEK_WIDTH_PCT = 85;
 const PEEK_HEIGHT_PCT = 85;
 // The log area starts at this many rows and grows with the log.
 const PEEK_MIN_LOG_ROWS = 10;
-const MAX_RUNNING = 8;
+const MAX_RUNNING = 6;
 // Total per session, finished runs included: stops a model that spawns in a loop.
-const MAX_SPAWNED = 32;
+const MAX_SPAWNED = 24;
 const MAX_OUTPUT_CHARS = 50_000;
 const COLLAPSED_LINES = 12;
 // A result starts a new run a moment after the child ends; report after it, not before.
