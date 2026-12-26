@@ -50,7 +50,8 @@ message. A hover over the marks opens them into a list of the messages, one row
 for each mark. A click on a row, or on a mark, scrolls to that message. The mark
 of the message in view is heavier.
 
-- `/minimap` hides or shows the column.
+- `/minimap off` hides the column and `/minimap on` shows it. `/minimap` alone
+  toggles it. The choice persists in the session; a new session shows it.
 - Fullscreen TUI mode only. Hide the column before you change the TUI mode in
   `/settings`: pi does not switch modes while an overlay exists.
 - The closed column covers two cells of the transcript. The open list covers up

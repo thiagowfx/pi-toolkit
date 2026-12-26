@@ -2,7 +2,8 @@
  * A column of marks at the right edge of the transcript, one per user message.
  * Hover the marks to open them into a list of the messages; click a row to
  * scroll to that message. The row of the message in view is heavier.
- * `/minimap` hides or shows the column.
+ * `/minimap` hides or shows the column; `/minimap on` and `/minimap off` set
+ * it. The choice persists in the session.
  *
  * Fullscreen TUI only: in regular mode the terminal owns the scrollback.
  */
@@ -25,6 +26,8 @@ const MESSAGE_START = "\x1b]133;A\x07";
 const MESSAGE_END = "\x1b]133;B\x07";
 const MOUSE_SEQUENCE = /^\x1b\[<\d+;(\d+);(\d+)[Mm]$/;
 const FOCUS_OUT = "\x1b[O";
+const STATE_ENTRY_TYPE = "minimap";
+const WORDS = ["on", "off"];
 
 interface Box {
 	rect: { y: number; height: number };
@@ -218,18 +221,41 @@ export default function (pi: ExtensionAPI) {
 		);
 	};
 
+	const setVisible = (ctx: ExtensionContext, visible: boolean) => {
+		if (visible === Boolean(hide)) return;
+		if (visible) show(ctx);
+		else {
+			hide?.();
+			hide = undefined;
+		}
+	};
+
 	pi.on("session_start", (_event, ctx) => {
-		if (ctx.mode === "tui") show(ctx);
+		if (ctx.mode !== "tui") return;
+		const saved = ctx.sessionManager
+			.getBranch()
+			.findLast((entry) => entry.type === "custom" && entry.customType === STATE_ENTRY_TYPE);
+		const data = saved?.type === "custom" ? (saved.data as { visible?: boolean }) : undefined;
+		setVisible(ctx, data?.visible ?? true);
 	});
 
 	pi.registerCommand("minimap", {
-		description: "Show or hide the message marks at the right of the transcript",
-		handler: async (_args, ctx) => {
+		description: "Show or hide the message marks: /minimap [on|off]",
+		getArgumentCompletions: (prefix) => {
+			// No list for a complete word, or Enter accepts it instead of running the command.
+			const words = WORDS.filter((word) => word !== prefix && word.startsWith(prefix));
+			return words.length > 0 ? words.map((word) => ({ value: word, label: word })) : null;
+		},
+		handler: async (args, ctx) => {
 			if (ctx.mode !== "tui") return;
-			if (hide) {
-				hide();
-				hide = undefined;
-			} else show(ctx);
+			const word = args.trim().toLowerCase();
+			if (word && !WORDS.includes(word)) {
+				ctx.ui.notify("Usage: /minimap [on|off]", "warning");
+				return;
+			}
+			const visible = word ? word === "on" : !hide;
+			pi.appendEntry(STATE_ENTRY_TYPE, { visible });
+			setVisible(ctx, visible);
 		},
 	});
 }
