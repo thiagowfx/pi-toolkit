@@ -21,6 +21,9 @@
  * - Run state (plan, batches, logs, lock) lives under `~/.pi/agent/dream/`, not in the vault.
  * - A run that stops before writing "end" is unfinished: the next `/dream-run` resumes it
  *   instead of planning a new one. The runner skips batches with "exit 0" in status.log.
+ * - Sandbox: a run cannot start from a sandboxed session. The runner would inherit the
+ *   Seatbelt profile but not the session proxy, so every model call would fail. The
+ *   justfile starts runs unsandboxed (PI_SIMPLE_SANDBOX=0).
  *
  * Commands: `/dream` (status), `/dream-plan` (batches, no run), `/dream-run` (start or resume).
  */
@@ -401,6 +404,9 @@ function childEnv(model: Model): NodeJS.ProcessEnv {
 function startRun(cfg: Config, now: Date, model: Model): string {
 	mkdirSync(RUNS_DIR, { recursive: true });
 	if (runningPid() !== undefined) return "a dream is already running";
+	// A runner spawned inside the deadbolt sandbox inherits the Seatbelt profile but not
+	// the session's proxy, so every model call it makes fails.
+	if (process.env.PI_SANDBOX_PROXY === "1") return "cannot start from a sandboxed session; run `just dream-run` from a terminal";
 	let lock: number;
 	try {
 		lock = openSync(LOCK_FILE, "wx");

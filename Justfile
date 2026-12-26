@@ -44,10 +44,11 @@ dream-run *args:
         *) model="$a" ;;
       esac
     done
+    # Unsandboxed: a runner spawned inside the deadbolt sandbox inherits it, and its model calls fail.
     if [ -n "$model" ]; then
-      pi -p --no-session --model "$model" /dream-run
+      PI_SIMPLE_SANDBOX=0 pi -p --no-session --model "$model" /dream-run
     else
-      pi -p --no-session /dream-run
+      PI_SIMPLE_SANDBOX=0 pi -p --no-session /dream-run
     fi
     [ "$watch" = 0 ] || exec node extensions/dream/log.ts
 

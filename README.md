@@ -253,7 +253,10 @@ consolidation pass over an Obsidian agent journal.
   `caffeinate -i`. The runner runs `pi -p "/skill:dream batch ..."` per batch,
   then `pi -p "/skill:dream consolidate ..."`, which writes the report. It
   outlives the session that started it: it drops that session's sandbox
-  proxy, temp CA file, and sandbox opt-out, so its pi processes start their own.
+  proxy, temp CA file, and sandbox opt-out. A run cannot start from a
+  sandboxed session: the runner inherits the Seatbelt profile, so its model
+  calls fail. The session-start check refuses there; `just dream-run` runs
+  unsandboxed (`PI_SIMPLE_SANDBOX=0`).
 - **State:** plan, batch lists, logs, and the pi session of each step
   (`sessions/`, open one with `pi --session <path>`) live under
   `~/.pi/agent/dream/runs/<run-id>/`; the lock is `~/.pi/agent/dream/lock`.
