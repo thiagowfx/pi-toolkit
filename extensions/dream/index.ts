@@ -80,7 +80,7 @@ const SESSION_PROXY_ENV = [
 // Set by the sandbox; the session's opt-out must not carry over to a run that outlives it.
 const SESSION_SANDBOX_ENV = ["PI_SANDBOX_PROXY", "PI_SANDBOX_OPT_OUT"];
 // The session also writes a CA bundle under the temp dir and deletes it on exit.
-const SESSION_CA_ENV = ["NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO"];
+const SESSION_CA_ENV = ["NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"];
 
 const RUNNER = `#!/bin/sh
 # Dream runner, written by the pi dream extension: one headless pi run per batch, then consolidate.
@@ -394,10 +394,23 @@ function childEnv(model: Model): NodeJS.ProcessEnv {
 	for (const key of SESSION_SANDBOX_ENV) delete env[key];
 	const tmp = tmpdir();
 	for (const key of SESSION_CA_ENV) if (env[key]?.startsWith(tmp)) delete env[key];
+	// The sandbox's git ssh helper tunnels through the session proxy, which dies with it.
+	if (env.GIT_SSH_COMMAND?.includes("deadbolt")) delete env.GIT_SSH_COMMAND;
 	env[CHILD_ENV] = "1";
 	if (model.model) env.PI_DREAM_MODEL = model.model;
 	if (model.thinking) env.PI_DREAM_THINKING = model.thinking;
 	return env;
+}
+
+// The Seatbelt canary is the ground truth for "inside the deadbolt sandbox": it is
+// readable only outside it, while the sandbox's env markers can leak outside.
+function insideSandbox(): boolean {
+	try {
+		readFileSync(join(homedir(), ".pi", "agent", "simple-sandbox", "seatbelt-canary"));
+		return false;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "EPERM";
+	}
 }
 
 /** Starts a run; returns a one-line outcome. */
@@ -406,7 +419,7 @@ function startRun(cfg: Config, now: Date, model: Model): string {
 	if (runningPid() !== undefined) return "a dream is already running";
 	// A runner spawned inside the deadbolt sandbox inherits the Seatbelt profile but not
 	// the session's proxy, so every model call it makes fails.
-	if (process.env.PI_SANDBOX_PROXY === "1") return "cannot start from a sandboxed session; run `just dream-run` from a terminal";
+	if (insideSandbox()) return "cannot start from a sandboxed session; run `just dream-run` from a terminal";
 	let lock: number;
 	try {
 		lock = openSync(LOCK_FILE, "wx");
