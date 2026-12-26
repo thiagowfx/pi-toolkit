@@ -34,7 +34,6 @@ const VERBS = [
 	"Forging",
 	"Frolicking",
 	"Germinating",
-	"Grokking",
 	"Ideating",
 	"Incubating",
 	"Inferring",
