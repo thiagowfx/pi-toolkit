@@ -17,7 +17,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `loop-guard` | Detects tool-call cycles, read thrash, repeated errors, and repeated prose; warns the model, then blocks the call | none |
 | `persistent-pty` | `pty_session` tool: stateful interactive PTY sessions (shell/REPL/SSH) that survive across turns; `waitFor` blocks until the output matches a regex | `PTY: N active` |
 | `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
-| `powerline-status` | Powerline footer: model, thinking level, cwd, git branch, context, cache, cost | replaces the footer |
+| `powerline-status` | Powerline footer: model (shade by output price: dimmer to brighter), thinking level, cwd, git branch, context, cache, cost | replaces the footer |
 | `prompt-stash` | `Ctrl+S` stashes editor text; `Ctrl+Shift+S` pops; `/stash` lists | `[⎇ N stashed]` |
 | `quit` | `finish_and_exit` tool: the model ends the pi session on its own (e.g. at the end of the `/burn` skill) | none |
 | `scheduled-send` | `Alt+Shift+Enter` sends the editor text after a delay | `⏰ N scheduled` while sends are pending |

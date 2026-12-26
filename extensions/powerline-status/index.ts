@@ -43,6 +43,7 @@ interface ContextUsage {
 export interface PowerlineState {
 	modelName: string;
 	modelReasoning: boolean;
+	modelOutputCost: number;
 	thinkingLevel: string;
 	cwd: string;
 	branch: string | null;
@@ -126,6 +127,14 @@ function truecolor(hex: string, text: string): string {
 	return `\x1b[38;2;${red};${green};${blue}m${text}${TRUECOLOR_RESET}`;
 }
 
+// Output price ($/M tokens) stands in for capability: pi models carry no strength field.
+function modelStyle(outputCost: number, text: string): string {
+	if (outputCost > 15) return truecolor("#eb9dc3", text);
+	if (outputCost > 0 && outputCost < 5) return truecolor("#b37394", text);
+	return truecolor("#d787af", text);
+}
+
+
 function segment(content: string): Segment {
 	return { content, width: visibleWidth(content) };
 }
@@ -166,7 +175,7 @@ function buildSegments(state: PowerlineState, theme: ThemeLike): Segment[] {
 	const segments: Segment[] = [];
 
 	const modelName = state.modelName.startsWith("Claude ") ? state.modelName.slice(7) : state.modelName;
-	segments.push(segment(truecolor("#d787af", withIcon(icons.model, modelName))));
+	segments.push(segment(modelStyle(state.modelOutputCost, withIcon(icons.model, modelName))));
 
 	if (state.modelReasoning) {
 		const level = state.thinkingLevel === "medium" ? "med" : state.thinkingLevel;
@@ -243,6 +252,7 @@ function stateFrom(ctx: ExtensionContext, footerData: {
 	return {
 		modelName: model?.name || model?.id || "no-model",
 		modelReasoning: model?.reasoning === true,
+		modelOutputCost: model?.cost.output ?? 0,
 		thinkingLevel: ctx.thinkingLevel || "off",
 		cwd: ctx.cwd,
 		branch: footerData.getGitBranch(),
