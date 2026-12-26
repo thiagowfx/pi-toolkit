@@ -109,6 +109,8 @@ export default function (pi: ExtensionAPI) {
 		void ctx.ui.custom<void>(
 			(tui, _theme, _keybindings, done) => {
 				let drawn: Message[] = [];
+				// Lines above the first message row: the border of the open list.
+				let offset = 0;
 				let drawnKey = "";
 				let open = false;
 				let hovered: number | undefined;
@@ -158,35 +160,42 @@ export default function (pi: ExtensionAPI) {
 						const current = scrollView.isFollowingEnd
 							? messages.length - 1
 							: Math.max(0, messages.findLastIndex((m) => m.row <= scrollView.scrollTop));
-						const count = Math.min(messages.length, height);
+						// Leave room for the border of the open list.
+						const count = Math.max(1, Math.min(messages.length, height - 2));
 						const first = Math.max(0, Math.min(current - Math.floor(count / 2), messages.length - count));
 						drawn = messages.slice(first, first + count);
-						options.row = top + Math.floor((height - count) / 2);
+						offset = width > MARKS_WIDTH ? 1 : 0;
+						// The marks stay on the same screen rows when the border appears.
+						options.row = top + Math.max(0, Math.floor((height - count - 2) / 2)) + 1 - offset;
 						const theme = ctx.ui.theme;
-						return drawn.map((message, i) => {
+						const rows = drawn.map((message, i) => {
 							const isCurrent = first + i === current;
 							const mark = isCurrent ? theme.fg("accent", "━━") : theme.fg("dim", " ─");
-							if (width <= MARKS_WIDTH) return mark;
-							const room = width - MARKS_WIDTH - 2;
-							const text = truncateToWidth(message.text, room, "…");
+							if (!offset) return mark;
+							const room = width - MARKS_WIDTH - 3;
+							let text = truncateToWidth(message.text, room, "…");
 							const pad = " ".repeat(Math.max(0, room - visibleWidth(text)));
-							const color = i === hovered || isCurrent ? "accent" : "text";
-							const background = i === hovered ? "selectedBg" : "customMessageBg";
-							return theme.bg(background, ` ${theme.fg(color, text)}${pad} ${mark}`);
+							text = theme.fg(isCurrent ? "accent" : "text", text);
+							if (i === hovered) text = theme.bold(theme.underline(text));
+							return `${theme.fg("borderMuted", "│")} ${text}${pad} ${mark}`;
 						});
+						if (!offset) return rows;
+						const border = "─".repeat(width - 2);
+						return [theme.fg("borderMuted", `╭${border}╮`), ...rows, theme.fg("borderMuted", `╰${border}╯`)];
 					},
 					handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => {
+						const index = event.y - offset;
 						if (event.type === "move") {
 							setOpen(true);
-							const changed = hovered !== event.y;
-							hovered = event.y;
+							const changed = hovered !== index;
+							hovered = index;
 							return { handled: true, render: changed };
 						}
 						if (event.button !== "left" || event.shift || event.alt || event.ctrl) return undefined;
 						// Claim the press, or it starts a text selection.
 						if (event.type === "press") return { handled: true, render: false };
 						if (event.type !== "click") return undefined;
-						const message = drawn[event.y];
+						const message = drawn[index];
 						const view = read();
 						if (!message || !view) return undefined;
 						view.scrollView.scrollTo(message.row);
