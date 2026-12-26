@@ -1,16 +1,30 @@
 /**
  * A column of marks at the right edge of the transcript, one per user message.
- * Click a mark to scroll to that message. The mark of the message in view is
- * heavier. `/minimap` hides or shows the column.
+ * Hover the marks to open them into a list of the messages; click a row to
+ * scroll to that message. The row of the message in view is heavier.
+ * `/minimap` hides or shows the column.
  *
  * Fullscreen TUI only: in regular mode the terminal owns the scrollback.
  */
 
+import { stripVTControlCharacters } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { OverlayOptions, TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
+import {
+	type OverlayHandle,
+	type OverlayOptions,
+	truncateToWidth,
+	type TUI,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 
-const WIDTH = 2;
+const MARKS_WIDTH = 2;
+const LIST_MAX_WIDTH = 60;
 const MESSAGE_START = "\x1b]133;A\x07";
+const MESSAGE_END = "\x1b]133;B\x07";
+const MOUSE_SEQUENCE = /^\x1b\[<\d+;(\d+);(\d+)[Mm]$/;
+const FOCUS_OUT = "\x1b[O";
 
 interface Box {
 	rect: { y: number; height: number };
@@ -25,11 +39,17 @@ interface ScrollView {
 	scrollTo(row: number): void;
 }
 
-// pi-tui has no public API for the transcript. These members are private, so
-// each access tolerates their absence: a changed pi draws no marks.
+interface Message {
+	row: number;
+	text: string;
+}
+
+// pi-tui has no public API for these. The members are private, so each access
+// tolerates their absence: a changed pi draws no marks.
 interface Internals {
 	currentLayout?: { root: Box };
 	getPrimaryScrollView?(): ScrollView;
+	inputListeners?: Set<unknown>;
 }
 
 function findBox(box: Box, scrollView: ScrollView): Box | undefined {
@@ -41,39 +61,91 @@ function findBox(box: Box, scrollView: ScrollView): Box | undefined {
 	return undefined;
 }
 
-/** The user messages of the last rendered frame, as transcript rows. */
+/** The first line with text of the message that starts at `row`. */
+function preview(lines: readonly string[], row: number): string {
+	for (let i = row; i < lines.length; i++) {
+		const text = stripVTControlCharacters(lines[i]!).trim();
+		if (text) return text;
+		if (lines[i]!.includes(MESSAGE_END)) break;
+	}
+	return "";
+}
+
+/** The user messages of the last rendered frame. */
 function readTranscript(tui: TUI, userBg: string) {
 	if (tui.mode !== "fullscreen") return undefined;
 	const internals = tui as unknown as Internals;
 	const scrollView = internals.getPrimaryScrollView?.();
 	const root = internals.currentLayout?.root;
 	const box = scrollView && root ? findBox(root, scrollView) : undefined;
-	if (!scrollView || !box?.scrollContentLines) return undefined;
-	const rows: number[] = [];
-	box.scrollContentLines.forEach((line, row) => {
+	const lines = box?.scrollContentLines;
+	if (!scrollView || !box || !lines) return undefined;
+	const messages: Message[] = [];
+	lines.forEach((line, row) => {
 		// User and assistant messages both carry the marker; only the user ones have this background.
-		if (line.startsWith(MESSAGE_START) && line.includes(userBg)) rows.push(row);
+		if (line.startsWith(MESSAGE_START) && line.includes(userBg)) messages.push({ row, text: preview(lines, row) });
 	});
-	return { scrollView, rows, top: box.rect.y, height: box.rect.height };
+	return { scrollView, messages, top: box.rect.y, height: box.rect.height };
+}
+
+/** Listen before pi's own mouse handling, which consumes every mouse sequence. */
+function listenFirst(tui: TUI, listener: (data: string) => undefined): () => void {
+	const remove = tui.addInputListener(listener);
+	const listeners = (tui as unknown as Internals).inputListeners;
+	if (listeners) {
+		const all = [...listeners];
+		listeners.clear();
+		for (const entry of [listener, ...all]) listeners.add(entry);
+	}
+	return remove;
 }
 
 export default function (pi: ExtensionAPI) {
 	let hide: (() => void) | undefined;
 
 	const show = (ctx: ExtensionContext) => {
-		const options: OverlayOptions = { anchor: "top-right", width: WIDTH, margin: { right: 1 }, nonCapturing: true };
+		const options: OverlayOptions = { anchor: "top-right", width: MARKS_WIDTH, margin: { right: 1 }, nonCapturing: true };
+		let handle: OverlayHandle | undefined;
 		void ctx.ui.custom<void>(
 			(tui, _theme, _keybindings, done) => {
-				let drawn: number[] = [];
+				let drawn: Message[] = [];
 				let drawnKey = "";
+				let open = false;
+				let hovered: number | undefined;
 				let disposed = false;
 				hide = () => done();
 
 				const read = () => readTranscript(tui, ctx.ui.theme.getBgAnsi("userMessageBg"));
-				const key = (view: ReturnType<typeof read>) => (view ? `${view.top},${view.height}:${view.rows}` : "");
+				const key = (view: ReturnType<typeof read>) =>
+					view ? `${view.top},${view.height}:${view.messages.map((m) => `${m.row} ${m.text}`).join("\n")}` : "";
+
+				const setOpen = (next: boolean) => {
+					if (next === open) return;
+					open = next;
+					hovered = undefined;
+					options.width = open
+						? Math.min(LIST_MAX_WIDTH, Math.max(MARKS_WIDTH, Math.floor(tui.terminal.columns / 2)))
+						: MARKS_WIDTH;
+					tui.requestRender();
+				};
+
+				// Pointer events outside the overlay never reach it, so watch for them here.
+				const unlisten = listenFirst(tui, (data) => {
+					if (!open) return undefined;
+					const match = MOUSE_SEQUENCE.exec(data);
+					const bounds = handle?.getBounds();
+					const x = Number(match?.[1]) - 1;
+					const y = Number(match?.[2]) - 1;
+					const outside =
+						match &&
+						bounds &&
+						(x < bounds.col || x >= bounds.col + bounds.width || y < bounds.row || y >= bounds.row + bounds.height);
+					if (outside || data === FOCUS_OUT) setOpen(false);
+					return undefined;
+				});
 
 				return {
-					render: () => {
+					render: (width: number) => {
 						const view = read();
 						drawnKey = key(view);
 						// The layout is from the previous frame: draw again when this frame changed it.
@@ -81,36 +153,59 @@ export default function (pi: ExtensionAPI) {
 							if (!disposed && key(read()) !== drawnKey) tui.requestRender();
 						});
 						drawn = [];
-						if (!view || view.rows.length === 0) return [];
-						const { rows, scrollView, top, height } = view;
+						if (!view || view.messages.length === 0) return [];
+						const { messages, scrollView, top, height } = view;
 						const current = scrollView.isFollowingEnd
-							? rows.length - 1
-							: Math.max(0, rows.findLastIndex((row) => row <= scrollView.scrollTop));
-						const count = Math.min(rows.length, height);
-						const first = Math.max(0, Math.min(current - Math.floor(count / 2), rows.length - count));
-						drawn = rows.slice(first, first + count);
+							? messages.length - 1
+							: Math.max(0, messages.findLastIndex((m) => m.row <= scrollView.scrollTop));
+						const count = Math.min(messages.length, height);
+						const first = Math.max(0, Math.min(current - Math.floor(count / 2), messages.length - count));
+						drawn = messages.slice(first, first + count);
 						options.row = top + Math.floor((height - count) / 2);
 						const theme = ctx.ui.theme;
-						return drawn.map((_, i) => (first + i === current ? theme.fg("accent", "━━") : theme.fg("dim", " ─")));
+						return drawn.map((message, i) => {
+							const isCurrent = first + i === current;
+							const mark = isCurrent ? theme.fg("accent", "━━") : theme.fg("dim", " ─");
+							if (width <= MARKS_WIDTH) return mark;
+							const room = width - MARKS_WIDTH - 2;
+							const text = truncateToWidth(message.text, room, "…");
+							const pad = " ".repeat(Math.max(0, room - visibleWidth(text)));
+							const color = i === hovered || isCurrent ? "accent" : "text";
+							const background = i === hovered ? "selectedBg" : "customMessageBg";
+							return theme.bg(background, ` ${theme.fg(color, text)}${pad} ${mark}`);
+						});
 					},
 					handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => {
+						if (event.type === "move") {
+							setOpen(true);
+							const changed = hovered !== event.y;
+							hovered = event.y;
+							return { handled: true, render: changed };
+						}
 						if (event.button !== "left" || event.shift || event.alt || event.ctrl) return undefined;
 						// Claim the press, or it starts a text selection.
 						if (event.type === "press") return { handled: true, render: false };
 						if (event.type !== "click") return undefined;
-						const row = drawn[event.y];
+						const message = drawn[event.y];
 						const view = read();
-						if (row === undefined || !view) return undefined;
-						view.scrollView.scrollTo(row);
+						if (!message || !view) return undefined;
+						view.scrollView.scrollTo(message.row);
 						return { handled: true };
 					},
 					invalidate: () => {},
 					dispose: () => {
 						disposed = true;
+						unlisten();
 					},
 				};
 			},
-			{ overlay: true, overlayOptions: options },
+			{
+				overlay: true,
+				overlayOptions: options,
+				onHandle: (h) => {
+					handle = h;
+				},
+			},
 		);
 	};
 
