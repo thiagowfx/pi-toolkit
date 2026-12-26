@@ -22,6 +22,7 @@ import {
 
 const MARKS_WIDTH = 2;
 const LIST_MAX_WIDTH = 60;
+const MAX_MARKS = 10;
 const MESSAGE_START = "\x1b]133;A\x07";
 const MESSAGE_END = "\x1b]133;B\x07";
 const MOUSE_SEQUENCE = /^\x1b\[<\d+;(\d+);(\d+)[Mm]$/;
@@ -164,7 +165,7 @@ export default function (pi: ExtensionAPI) {
 							? messages.length - 1
 							: Math.max(0, messages.findLastIndex((m) => m.row <= scrollView.scrollTop));
 						// Leave room for the border of the open list.
-						const count = Math.max(1, Math.min(messages.length, height - 2));
+						const count = Math.max(1, Math.min(messages.length, MAX_MARKS, height - 2));
 						const first = Math.max(0, Math.min(current - Math.floor(count / 2), messages.length - count));
 						drawn = messages.slice(first, first + count);
 						offset = width > MARKS_WIDTH ? 1 : 0;

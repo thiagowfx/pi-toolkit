@@ -48,7 +48,8 @@ flowchart LR
 A column of marks at the right edge of the transcript, one for each user
 message. A hover over the marks opens them into a list of the messages, one row
 for each mark. A click on a row, or on a mark, scrolls to that message. The mark
-of the message in view is heavier.
+of the message in view is heavier. At most 10 marks show, around the message in
+view; scroll to move them to other messages.
 
 - `/minimap off` hides the column and `/minimap on` shows it. `/minimap` alone
   toggles it. The choice persists in the session; a new session shows it.
