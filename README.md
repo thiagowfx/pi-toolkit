@@ -15,6 +15,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `dream` | Weekly: starts the `dream` skill headless in the background to consolidate an Obsidian agent journal | `dreaming` while a run is active |
 | `goal` | `/goal <condition>`: keeps the agent working until a model judges the condition met | `◎ goal <elapsed>` |
 | `loop-guard` | Detects tool-call cycles, read thrash, repeated errors, and repeated prose; warns the model, then blocks the call | none |
+| `minimap` | Fullscreen: a mark for each user message at the right of the transcript; click to scroll to it | none (overlay at the right edge) |
 | `persistent-pty` | `pty_session` tool: stateful interactive PTY sessions (shell/REPL/SSH) that survive across turns; `waitFor` blocks until the output matches a regex | `PTY: N active` |
 | `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
 | `powerline-status` | Powerline footer: model (shade by output price: dimmer to brighter), thinking level, cwd, git branch, context, cache, cost | replaces the footer |
@@ -41,6 +42,19 @@ flowchart LR
     double-paste -- setStatus --> PS
     PS[powerline-status<br>setFooter] --> footer[Terminal footer]
 ```
+
+### minimap
+
+A column of marks at the right edge of the transcript, one for each user
+message. A click scrolls to the message. The mark of the message in view is
+heavier.
+
+- `/minimap` hides or shows the column.
+- Fullscreen TUI mode only. Hide the column before you change the TUI mode in
+  `/settings`: pi does not switch modes while an overlay exists.
+- The column covers two cells of the transcript.
+- It reads private `pi-tui` members. After a pi upgrade that renames them, no
+  marks show.
 
 ### pi-version
 
