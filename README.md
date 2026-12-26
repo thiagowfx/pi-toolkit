@@ -240,11 +240,17 @@ the main session.
   shows as a helper under the agent's tab, named after the run (`heron-1`).
   Peek at it with `terminal.peek`; stop works through `hc kill`. Outside
   herdr the child is a plain background process.
+- **Program status:** while children run, pi reports `working` over
+  [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status)
+  instead of `done` or `idle`, so herdr-app and other agent dashboards do not
+  show the session as finished. `blocked` and `error` pass through.
 - The child uses the current model and thinking level, unless the tool call
   names a `model`. Child usage counts toward the session cost.
 - The child cannot see the conversation; the task must be self-contained.
 - Children stop when the session shuts down (quit, `/new`, `/resume`,
-  `/reload`). At most 8 run at once. Children cannot spawn subagents.
+  `/reload`). At most 8 run at once, and a session can start 32 in total
+  (finished runs count; `/new` resets the count). Children cannot spawn
+  subagents.
 - A minimal take on
   [nicobailon/pi-subagents](https://github.com/nicobailon/pi-subagents):
   one background mode, no agent definitions, chains, or workflows.

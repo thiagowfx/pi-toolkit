@@ -158,7 +158,8 @@ export default function (pi: ExtensionAPI) {
 		if (!terminal || !original) return;
 		if (terminal.setProgramStatus === wrapper) terminal.setProgramStatus = original;
 		forward?.(piStatus);
-		terminal = forward = wrapper = original = undefined;
+		// Another extension's wrapper can still call ours, so `forward` stays.
+		terminal = wrapper = original = undefined;
 	}
 
 	pi.on("session_start", async (_event, ctx) => {

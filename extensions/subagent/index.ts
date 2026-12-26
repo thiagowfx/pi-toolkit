@@ -16,6 +16,9 @@
  *
  * Each child saves its session, so `pi --session <id>` opens its transcript.
  * Children stop when this session shuts down (quit, /new, /resume, /reload).
+ * While children run, pi reports `working` over OSC 7501 instead of `done`
+ * or `idle`, so herdr-app and other agent dashboards do not show the session
+ * as finished. `blocked` and `error` reports pass through.
  * Run records persist in the session, so /subagents still lists past runs
  * after /reload or /resume; a run live at shutdown comes back as stopped.
  *
@@ -53,6 +56,8 @@ import {
 	Markdown,
 	Text,
 	okhslColor,
+	type ProgramStatus,
+	type Terminal,
 	truncateToWidth,
 	visibleWidth,
 	wrapTextWithAnsi,
@@ -76,8 +81,12 @@ const PEEK_HEIGHT_PCT = 85;
 // The log area starts at this many rows and grows with the log.
 const PEEK_MIN_LOG_ROWS = 10;
 const MAX_RUNNING = 8;
+// Total per session, finished runs included: stops a model that spawns in a loop.
+const MAX_SPAWNED = 32;
 const MAX_OUTPUT_CHARS = 50_000;
 const COLLAPSED_LINES = 12;
+// A result starts a new run a moment after the child ends; report after it, not before.
+const RUN_START_GRACE_MS = 2000;
 
 // Names are `<animal>-<id>`, like Docker's container names: easy to say and
 // tell apart, and the id keeps them unique.
@@ -375,6 +384,68 @@ export default function (pi: ExtensionAPI) {
 
 	const running = () => runs.filter((r) => r.status === "running");
 
+	// Why a new run cannot start, if it cannot.
+	const spawnBlocker = (): string | undefined => {
+		if (runs.length >= MAX_SPAWNED) {
+			return `This session reached its limit of ${MAX_SPAWNED} subagents. Do the work here instead.`;
+		}
+		if (running().length >= MAX_RUNNING) return `${MAX_RUNNING} subagents already running. Wait for one to finish.`;
+		return undefined;
+	};
+
+	// Program status (OSC 7501, https://www.superlogical.com/rex/docs/build/program-status).
+	// Pi reports it and offers extensions no way to hold it at `working`, so we wrap the
+	// terminal's setProgramStatus. Other extensions wrap it too, so a wrapper that
+	// cannot be removed on shutdown must keep passing reports through.
+	let terminal: Terminal | undefined;
+	let forward: Terminal["setProgramStatus"] | undefined;
+	let unhookProgramStatus = () => {};
+	// Pi reports `idle` at startup and on session switch, before session_start reaches us.
+	let piStatus: ProgramStatus = { state: "idle", app: "pi" };
+
+	function programStatus(): ProgramStatus {
+		const count = active ? running().length : 0;
+		if (count === 0 || (piStatus.state !== "done" && piStatus.state !== "idle")) return piStatus;
+		const message = `${count} subagent${count === 1 ? "" : "s"} running`;
+		return { state: "working", app: piStatus.app, message };
+	}
+
+	function reportProgramStatus() {
+		forward?.(programStatus());
+	}
+
+	function hookProgramStatus(ctx: ExtensionContext) {
+		if (ctx.mode !== "tui" || terminal) return;
+		// Component factories are the only way to reach the TUI, and with it the terminal.
+		// This widget renders no lines and goes away at once.
+		let found: Terminal | undefined;
+		ctx.ui.setWidget(
+			"subagent-terminal",
+			(tui) => {
+				found = tui.terminal;
+				return { render: () => [], invalidate: () => {} };
+			},
+			{ placement: "belowEditor" },
+		);
+		ctx.ui.setWidget("subagent-terminal", undefined);
+		if (!found) return;
+		const target = found;
+		const previous = target.setProgramStatus;
+		const send = (status: ProgramStatus) => previous.call(target, status);
+		const wrapper = (status: ProgramStatus) => {
+			piStatus = status;
+			send(programStatus());
+		};
+		terminal = target;
+		forward = send;
+		target.setProgramStatus = wrapper;
+		unhookProgramStatus = () => {
+			if (target.setProgramStatus === wrapper) target.setProgramStatus = previous;
+			send(piStatus);
+			terminal = forward = undefined;
+		};
+	}
+
 	const pickName = (id: number): string => {
 		const used = new Set(runs.map((r) => r.name.replace(/-\d+$/, "")));
 		const free = NAMES.filter((word) => !used.has(word));
@@ -605,6 +676,8 @@ export default function (pi: ExtensionAPI) {
 		};
 		runs.push(run);
 		pi.appendEntry<RunRecord>(RUN_ENTRY_TYPE, runRecord(run));
+		// /subagent starts a child while pi is idle.
+		reportProgramStatus();
 
 		const finish = (status: Status, error?: string) => {
 			if (run.status !== "running") return;
@@ -616,6 +689,7 @@ export default function (pi: ExtensionAPI) {
 			if (active) pi.appendEntry<RunRecord>(RUN_ENTRY_TYPE, runRecord(run));
 			refreshWidget();
 			deliver(run);
+			setTimeout(reportProgramStatus, RUN_START_GRACE_MS).unref();
 		};
 
 		const onEvent = (line: string) => {
@@ -781,6 +855,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_settled", () => labelSoon());
 
 	pi.on("session_start", (_event, ctx) => {
+		hookProgramStatus(ctx);
 		active = true;
 		ui = ctx.hasUI ? ctx.ui : undefined;
 		mode = ctx.mode;
@@ -859,6 +934,7 @@ export default function (pi: ExtensionAPI) {
 		tui = undefined;
 		active = false;
 		sessionManager = undefined;
+		unhookProgramStatus();
 		for (const run of running()) stop(run);
 	});
 
@@ -910,9 +986,8 @@ export default function (pi: ExtensionAPI) {
 		}),
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-			if (running().length >= MAX_RUNNING) {
-				throw new Error(`${MAX_RUNNING} subagents already running. Wait for one to finish.`);
-			}
+			const blocker = spawnBlocker();
+			if (blocker) throw new Error(blocker);
 			const run = start(params.task, ctx, params.model);
 			return {
 				content: [
@@ -966,8 +1041,9 @@ export default function (pi: ExtensionAPI) {
 				ctx.ui.notify("Usage: /subagent <task>", "warning");
 				return;
 			}
-			if (running().length >= MAX_RUNNING) {
-				ctx.ui.notify(`${MAX_RUNNING} subagents already running`, "warning");
+			const blocker = spawnBlocker();
+			if (blocker) {
+				ctx.ui.notify(blocker, "warning");
 				return;
 			}
 			const run = start(task, ctx);
