@@ -330,7 +330,7 @@ Local path (no copy; edits in this repo apply after `/reload`):
 ```jsonc
 // ~/.pi/agent/settings.json
 {
-  "packages": ["../../Workspace/pi-toolkit"]
+  "packages": ["~/src/github.com/thiagowfx/pi-toolkit"]
 }
 ```
 
