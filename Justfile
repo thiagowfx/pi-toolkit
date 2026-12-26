@@ -51,8 +51,8 @@ dream-run *args:
     fi
     [ "$watch" = 0 ] || exec node extensions/dream/log.ts
 
-# Follow a dream run live (newest by default): steps, tool calls, edits, errors, cost. --once prints and exits
 alias dream-tail := dream-log
+# Follow a dream run live (newest by default): steps, tool calls, edits, errors, cost. --once prints and exits
 [group('dream')]
 dream-log *args:
     @node extensions/dream/log.ts {{ args }}
