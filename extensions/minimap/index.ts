@@ -113,9 +113,6 @@ export default function (pi: ExtensionAPI) {
 		void ctx.ui.custom<void>(
 			(tui, _theme, _keybindings, done) => {
 				let drawn: Message[] = [];
-				// Lines above the first message row: the border of the open list.
-				let offset = 0;
-				let drawnKey = "";
 				let open = false;
 				let hovered: number | undefined;
 				let disposed = false;
@@ -153,10 +150,10 @@ export default function (pi: ExtensionAPI) {
 				return {
 					render: (width: number) => {
 						const view = read();
-						drawnKey = key(view);
+						const frame = key(view);
 						// The layout is from the previous frame: draw again when this frame changed it.
 						queueMicrotask(() => {
-							if (!disposed && key(read()) !== drawnKey) tui.requestRender();
+							if (!disposed && key(read()) !== frame) tui.requestRender();
 						});
 						drawn = [];
 						if (!view || view.messages.length === 0) return [];
@@ -168,8 +165,8 @@ export default function (pi: ExtensionAPI) {
 						const count = Math.max(1, Math.min(messages.length, MAX_MARKS, height - 2));
 						const first = Math.max(0, Math.min(current - Math.floor(count / 2), messages.length - count));
 						drawn = messages.slice(first, first + count);
-						offset = width > MARKS_WIDTH ? 1 : 0;
-						// The marks stay on the same screen rows when the border appears.
+						// The open list draws a border line above the marks; they keep their screen rows.
+						const offset = open ? 1 : 0;
 						options.row = top + Math.max(0, Math.floor((height - count - 2) / 2)) + 1 - offset;
 						const theme = ctx.ui.theme;
 						const rows = drawn.map((message, i) => {
@@ -188,7 +185,7 @@ export default function (pi: ExtensionAPI) {
 						return [theme.fg("borderMuted", `╭${border}╮`), ...rows, theme.fg("borderMuted", `╰${border}╯`)];
 					},
 					handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => {
-						const index = event.y - offset;
+						const index = event.y - (open ? 1 : 0);
 						if (event.type === "move") {
 							setOpen(true);
 							const changed = hovered !== index;
