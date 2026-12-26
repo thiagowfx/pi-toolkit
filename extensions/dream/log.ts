@@ -141,7 +141,13 @@ function findSession(runDir: string, plan: Plan, key: string, since: number): st
 }
 
 function toolArg(name: string, args: Record<string, unknown> | undefined): string {
-	const value = name === "bash" ? args?.command : (args?.path ?? args?.file_path ?? args?.pattern ?? args?.query);
+	if (name === "bash") return typeof args?.command === "string" ? oneLine(args.command) : "";
+	if (name === "codemode" && typeof args?.code === "string") {
+		// The commands inside the code say what the call does; fall back to the code itself.
+		const commands = [...args.code.matchAll(/tools\.bash\(\{\s*command:\s*(["'`])((?:\\.|(?!\1)[\s\S])*)\1/g)].map((m) => m[2]);
+		return oneLine(commands.length > 0 ? commands.join("; ") : args.code);
+	}
+	const value = args?.path ?? args?.file_path ?? args?.pattern ?? args?.query;
 	return typeof value === "string" ? oneLine(value) : "";
 }
 
