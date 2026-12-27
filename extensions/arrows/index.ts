@@ -1,8 +1,9 @@
 /**
  * Up ("▲") and down ("▼") arrows at the right edge of the transcript. A click
  * on ▲ scrolls to the start of the previous message, a click on ▼ to the next
- * one; user messages and assistant answers both count. An arrow dims when
- * there is no message in its direction. `/arrows` hides or shows the arrows;
+ * one; user messages and assistant answers both count. A middle or right click
+ * jumps to the top (▲) or to the end (▼). An arrow dims when there is no
+ * message in its direction. `/arrows` hides or shows the arrows;
  * `/arrows on` and `/arrows off` set it. The choice persists in the session.
  *
  * An assistant message with tool calls emits no marker in pi, so only
@@ -30,6 +31,8 @@ interface ScrollView {
 	scrollTop: number;
 	isFollowingEnd: boolean;
 	scrollTo(row: number): void;
+	scrollToStart(): void;
+	scrollToEnd(): void;
 }
 
 // pi-tui has no public API for these. The members are private, so each access
@@ -97,13 +100,18 @@ export default function (pi: ExtensionAPI) {
 						];
 					},
 					handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => {
-						if (event.button !== "left" || event.shift || event.alt || event.ctrl) return undefined;
+						if (event.button === "none" || event.shift || event.alt || event.ctrl) return undefined;
 						// Claim the press, or it starts a text selection.
 						if (event.type === "press") return { handled: true, render: false };
 						if (event.type !== "click") return undefined;
 						const view = read();
 						if (!view) return undefined;
 						const { scrollView, rows } = view;
+						if (event.button !== "left") {
+							if (event.y === 0) scrollView.scrollToStart();
+							else scrollView.scrollToEnd();
+							return { handled: true };
+						}
 						const target =
 							event.y === 0 ? rows.findLast((row) => row < scrollView.scrollTop) : rows.find((row) => row > scrollView.scrollTop);
 						if (target === undefined) return { handled: true };
