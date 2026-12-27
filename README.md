@@ -227,7 +227,9 @@ the main session.
   task. It updates every second and goes away when no child runs.
 - **Peek:** click a widget row (fullscreen TUI), or pick a run in
   `/subagents`, to open a live overlay: the child's tool calls, the last
-  lines of each tool output, and its replies. `s` twice stops a running
+  lines of each tool output, and its replies, each kind with its own marker
+  and color. The overlay follows the newest activity. `↑`/`↓`, `PgUp`/`PgDn`,
+  and the mouse wheel scroll back; `End` follows again. `s` twice stops a running
   child; `Esc`, `q`, or a click on the widget closes it. A stopped child's result joins the context without
   starting a turn.
 - **`/tree`:** subagent entries get labels: `▶ heron-1` at the start,

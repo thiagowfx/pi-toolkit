@@ -12,7 +12,9 @@
  * - Widget above the editor: one row per running child with its activity,
  *   each in its own pastel color.
  *   Click a row (fullscreen TUI) to peek: a live overlay with the child's
- *   tool calls, tool output tails, and replies; `s s` stops it.
+ *   tool calls, tool output tails, and replies. It follows the newest
+ *   activity; ↑/↓, PgUp/PgDn, and the mouse wheel scroll back, End follows
+ *   again, and `s s` stops the run.
  *
  * Each child saves its session, so `pi --session <id>` opens its transcript.
  * Children stop when this session shuts down (quit, /new, /resume, /reload).
@@ -55,6 +57,7 @@ import {
 	Box,
 	Markdown,
 	Text,
+	matchesKey,
 	okhslColor,
 	type ProgramStatus,
 	type Terminal,
@@ -74,12 +77,11 @@ const START_TYPE = "subagent-start";
 const RUN_ENTRY_TYPE = "subagent-run";
 const WIDGET_KEY = "subagent";
 const MAX_WIDGET_ROWS = 6;
-const MAX_LOG_LINES = 500;
+const MAX_LOG_ENTRIES = 500;
 // Peek overlay size, in percent of the terminal.
 const PEEK_WIDTH_PCT = 85;
 const PEEK_HEIGHT_PCT = 85;
-// The log area starts at this many rows and grows with the log.
-const PEEK_MIN_LOG_ROWS = 10;
+const PEEK_TASK_ROWS = 3;
 const MAX_RUNNING = 6;
 // Total per session, finished runs included: stops a model that spawns in a loop.
 const MAX_SPAWNED = 24;
@@ -108,6 +110,19 @@ type Status = "running" | "completed" | "failed" | "stopped";
 const runColor = (hue: number) => okhslColor(hue, 0.7, 0.75);
 const fallbackHue = (id: number) => (id * 137.508) % 360;
 
+interface LogEntry {
+	kind: "tool" | "output" | "failure" | "reply";
+	text: string;
+}
+
+/** Scroll state of the peek overlay; `offset` counts rows up from the newest. */
+interface PeekView {
+	offset: number;
+	maxOffset: number;
+	page: number;
+	total: number;
+}
+
 interface Run {
 	id: number;
 	name: string;
@@ -126,8 +141,8 @@ interface Run {
 	output: string;
 	error?: string;
 	stderr: string;
-	/** Plain-text activity log shown in the peek overlay; newest last. */
-	log: string[];
+	/** Activity log shown in the peek overlay; newest last. */
+	log: LogEntry[];
 	stopRequested?: boolean;
 	proc?: ChildProcess;
 	/** Set when the child runs through `hc run` as a herdr sub-agent. */
@@ -336,10 +351,10 @@ function assistantText(message: AssistantMessage): string {
 		.trim();
 }
 
-function describeTool(name: string, args: Record<string, unknown> | undefined, max = 24): string {
+function describeTool(name: string, args: Record<string, unknown> | undefined, max = 24, fullPath = false): string {
 	const arg = name === "bash" ? args?.command : (args?.path ?? args?.file_path);
 	if (typeof arg !== "string" || !arg.trim()) return name;
-	return `${name} ${oneLine(name === "bash" ? arg : basename(arg), max)}`;
+	return `${name} ${oneLine(name === "bash" || fullPath ? arg : basename(arg), max)}`;
 }
 
 function toolResultTail(result: unknown, lines: number): string[] {
@@ -536,12 +551,43 @@ export default function (pi: ExtensionAPI) {
 		tui?.requestRender();
 	};
 
-	const addLog = (run: Run, ...lines: string[]) => {
-		run.log.push(...lines);
-		if (run.log.length > MAX_LOG_LINES) run.log.splice(0, run.log.length - MAX_LOG_LINES);
+	const addLog = (run: Run, kind: LogEntry["kind"], ...texts: string[]) => {
+		run.log.push(...texts.map((text) => ({ kind, text })));
+		if (run.log.length > MAX_LOG_ENTRIES) run.log.splice(0, run.log.length - MAX_LOG_ENTRIES);
 	};
 
-	const renderPeek = (run: Run, theme: Theme, width: number, rows: number, armedStop: boolean): string[] => {
+	// Each entry kind gets its own marker and color; continuation rows keep the
+	// marker's indent so a wrapped entry reads as one block.
+	const logRows = (run: Run, theme: Theme, inner: number): string[] => {
+		const hang = (text: string, marker: string, style: (line: string) => string): string[] => {
+			const indent = " ".repeat(visibleWidth(marker));
+			const wrapped = text.split("\n").flatMap((line) => wrapTextWithAnsi(line, Math.max(1, inner - indent.length)));
+			return wrapped.map((line, i) => `${i === 0 ? marker : indent}${style(line)}`);
+		};
+		const rows: string[] = [];
+		let previous: LogEntry["kind"] | undefined;
+		for (const entry of run.log) {
+			const text = entry.text.replace(/\t/g, "  ");
+			if (previous && (entry.kind === "reply") !== (previous === "reply")) rows.push("");
+			previous = entry.kind;
+			if (entry.kind === "reply") {
+				rows.push(...hang(text, `${theme.style("●", { fg: runColor(run.hue) })} `, (line) => line));
+			} else if (entry.kind === "tool") {
+				const space = text.indexOf(" ");
+				const name = space < 0 ? text : text.slice(0, space);
+				const rest = space < 0 ? "" : text.slice(space);
+				rows.push(...hang(`${theme.bold(theme.fg("accent", name))}${rest}`, theme.fg("accent", "→ "), (line) => line));
+			} else if (entry.kind === "output") {
+				const marker = theme.fg("dim", "  ⎿ ");
+				rows.push(marker + truncateToWidth(theme.fg("dim", text), inner - visibleWidth(marker), "…"));
+			} else {
+				rows.push(...hang(text, theme.fg("error", "  ✗ "), (line) => theme.fg("error", line)));
+			}
+		}
+		return rows;
+	};
+
+	const renderPeek = (run: Run, theme: Theme, width: number, rows: number, armedStop: boolean, view: PeekView): string[] => {
 		const inner = Math.max(10, width - 4);
 		const border = (text: string) => theme.fg("border", text);
 		const row = (text = "") => `${border("│")} ${padToWidth(text, inner)} ${border("│")}`;
@@ -551,22 +597,38 @@ export default function (pi: ExtensionAPI) {
 		const title = ` ${statusIcon(run.status)} subagent ${run.name} · ${summary(run, elapsed)} `;
 		const top = `╭─${theme.style(truncateToWidth(title, inner, "…"), { fg: runColor(run.hue) })}`;
 		const lines = [top + border(`${"─".repeat(Math.max(0, width - 1 - visibleWidth(top)))}╮`)];
-		lines.push(...wrap(theme.fg("muted", run.task)).slice(0, 3).map(row));
+		const task = wrap(theme.fg("muted", run.task));
+		if (task.length > PEEK_TASK_ROWS) {
+			task.length = PEEK_TASK_ROWS;
+			task[PEEK_TASK_ROWS - 1] = truncateToWidth(task[PEEK_TASK_ROWS - 1], inner - 1, "") + theme.fg("muted", "…");
+		}
+		lines.push(...task.map(row));
 		if (run.model) lines.push(row(theme.fg("dim", `model: ${run.model}`)));
 		lines.push(border(`├${"─".repeat(width - 2)}┤`));
+
+		const body = run.log.length > 0 ? logRows(run, theme, inner) : [theme.fg("dim", "(no activity yet)")];
+		// A view scrolled back stays on the same rows while new ones arrive.
+		if (view.offset > 0 && body.length > view.total) view.offset += body.length - view.total;
+		view.total = body.length;
 
 		const footer: string[] = [];
 		if (run.error) footer.push(...wrap(theme.fg("error", run.error)).slice(0, 2));
 		if (run.sessionId) footer.push(theme.fg("dim", `pi --session ${run.sessionId}`));
-		const keys = run.status !== "running" ? "esc or click widget to close" : armedStop ? "s again to stop · esc or click widget to close" : "s stop · esc or click widget to close";
-		footer.push(theme.fg(armedStop ? "warning" : "dim", keys));
+		const keys = ["↑↓ pgup pgdn scroll"];
+		if (run.status === "running") keys.push(armedStop ? "s again to stop" : "s stop");
+		keys.push("esc close");
+		footer.push(theme.fg(armedStop ? "warning" : "dim", keys.join(" · ")));
 
 		// The log fills what the overlay height leaves after header and footer.
 		const budget = Math.max(3, Math.floor((rows * PEEK_HEIGHT_PCT) / 100) - lines.length - footer.length - 2);
-		const body = run.log.length > 0 ? run.log.flatMap(wrap) : [theme.fg("dim", "(no activity yet)")];
-		const tail = body.slice(-budget);
-		lines.push(...tail.map(row));
-		for (let i = tail.length; i < Math.min(budget, PEEK_MIN_LOG_ROWS); i++) lines.push(row());
+		view.page = budget;
+		view.maxOffset = Math.max(0, body.length - budget);
+		view.offset = Math.min(Math.max(0, view.offset), view.maxOffset);
+		const end = body.length - view.offset;
+		const shown = body.slice(Math.max(0, end - budget), end);
+		if (view.offset > 0) shown[shown.length - 1] = theme.fg("warning", `↓ ${view.offset + 1} newer rows · end to follow`);
+		lines.push(...shown.map(row));
+		for (let i = shown.length; i < budget; i++) lines.push(row());
 
 		lines.push(border(`├${"─".repeat(width - 2)}┤`));
 		lines.push(...footer.map(row));
@@ -586,6 +648,12 @@ export default function (pi: ExtensionAPI) {
 			.custom<void>(
 				(t, theme, keybindings, done) => {
 					let armedStop = false;
+					const view: PeekView = { offset: 0, maxOffset: 0, page: 1, total: 0 };
+					const scroll = (rows: number) => {
+						view.offset = Math.min(Math.max(0, view.offset + rows), view.maxOffset);
+						t.requestRender();
+					};
+					const half = () => Math.max(1, Math.floor(view.page / 2));
 					closePeek = () => {
 						cleanup();
 						done();
@@ -593,10 +661,27 @@ export default function (pi: ExtensionAPI) {
 					timer = setInterval(() => t.requestRender(), 1000);
 					timer.unref();
 					return {
-						render: (width: number) => renderPeek(run, theme, width, t.terminal.rows, armedStop),
+						render: (width: number) => renderPeek(run, theme, width, t.terminal.rows, armedStop, view),
+						handleMouse: (event: TuiMouseEvent): TuiMouseEventResult | undefined => {
+							if (event.type !== "wheel" || !event.wheelDelta) return undefined;
+							scroll(-event.wheelDelta);
+							return { handled: true };
+						},
 						handleInput: (data: string) => {
 							if (keybindings.matches(data, "tui.select.cancel") || data === "q") {
 								closePeek?.();
+							} else if (keybindings.matches(data, "tui.select.up") || data === "k") {
+								scroll(1);
+							} else if (keybindings.matches(data, "tui.select.down") || data === "j") {
+								scroll(-1);
+							} else if (keybindings.matches(data, "tui.select.pageUp")) {
+								scroll(half());
+							} else if (keybindings.matches(data, "tui.select.pageDown")) {
+								scroll(-half());
+							} else if (matchesKey(data, "home") || data === "g") {
+								scroll(view.maxOffset);
+							} else if (matchesKey(data, "end") || data === "G") {
+								scroll(-view.offset);
 							} else if (data === "s" && run.status === "running") {
 								if (armedStop) stop(run);
 								armedStop = !armedStop;
@@ -714,11 +799,11 @@ export default function (pi: ExtensionAPI) {
 			if (event.type === "turn_start" || event.type === "tool_execution_end") setActivity(run, "thinking");
 			if (event.type === "tool_execution_start" && event.toolName) {
 				setActivity(run, describeTool(event.toolName, event.args));
-				addLog(run, `→ ${describeTool(event.toolName, event.args, 200)}`);
+				addLog(run, "tool", describeTool(event.toolName, event.args, 400, true));
 			}
 			if (event.type === "tool_execution_end") {
-				const tail = toolResultTail(event.result, 3).map((l) => `  ⎿ ${l}`);
-				addLog(run, ...(event.isError ? [`  ✗ ${event.toolName ?? "tool"} failed`, ...tail] : tail));
+				if (event.isError) addLog(run, "failure", `${event.toolName ?? "tool"} failed`);
+				addLog(run, "output", ...toolResultTail(event.result, 3));
 			}
 			if (event.type !== "message_end" || event.message?.role !== "assistant") return;
 			const message = event.message;
@@ -727,7 +812,7 @@ export default function (pi: ExtensionAPI) {
 			const text = assistantText(message);
 			if (text) {
 				run.output = text;
-				addLog(run, ...text.split("\n"));
+				addLog(run, "reply", text);
 			}
 			// The last reply decides: an auto-retried error is followed by a good reply.
 			run.error = message.stopReason === "error" ? (message.errorMessage ?? "model error") : undefined;
