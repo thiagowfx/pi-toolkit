@@ -7,6 +7,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | Extension | What it does | Footer status |
 | --- | --- | --- |
 | `alias` | `/clear` for `/new`, `/rename` for `/name` (shows current name with no argument) | none |
+| `arrows` | Fullscreen: up/down arrows at the right of the transcript; click scrolls to the previous or next message | none (overlay at the right edge) |
 | `ask-user-question` | `ask_user_question` tool: the model asks 1-4 multiple-choice questions in one dialog | none |
 | `absorb` | `/absorb` runs the absorb skill now; auto mode files the turn's learnings into the Obsidian journal after every run on its own | `✎ absorb` |
 | `awake-guard` | Keeps the Mac awake (caffeinate) while the agent runs a turn | none |
@@ -15,7 +16,6 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `dream` | Weekly: starts the `dream` skill headless in the background to consolidate an Obsidian agent journal | `dreaming` while a run is active |
 | `goal` | `/goal <condition>`: keeps the agent working until a model judges the condition met | `◎ goal <elapsed>` |
 | `loop-guard` | Detects tool-call cycles, read thrash, repeated errors, and repeated prose; warns the model, then blocks the call | none |
-| `minimap` | Fullscreen: a mark for each user message and model answer at the right of the transcript; hover lists them, click scrolls | none (overlay at the right edge) |
 | `persistent-pty` | `pty_session` tool: stateful interactive PTY sessions (shell/REPL/SSH) that survive across turns; `waitFor` blocks until the output matches a regex | `PTY: N active` |
 | `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
 | `powerline-status` | Powerline footer: model (shade by output price: dimmer to brighter), thinking level, cwd, git branch, context, cache, cost | replaces the footer |
@@ -43,28 +43,22 @@ flowchart LR
     PS[powerline-status<br>setFooter] --> footer[Terminal footer]
 ```
 
-### minimap
+### arrows
 
-A column of marks at the right edge of the transcript, one for each user
-message ("─") and each model answer ("·"). A hover over the marks opens them
-into a list of the messages, one row for each mark; "›" starts a user row,
-"●" an answer row. A click on a row, or on a mark, scrolls to that message.
-The mark of the message in view is heavier. At most 10 marks show, around the
-message in view; scroll to move them to other messages.
+Up ("▲") and down ("▼") arrows at the right edge of the transcript. A
+click on ▲ scrolls to the start of the previous message, a click on ▼ to the
+next one. User messages and model answers both count. An arrow dims when
+there is no message in its direction.
 
 An answer with tool calls emits no marker in pi, so only the tool-free answer
-at the end of a turn gets a mark.
+at the end of a turn counts as a message.
 
-- `/minimap off` hides the column and `/minimap on` shows it. `/minimap` alone
-  toggles it. The choice persists in the session; a new session shows it.
-- Fullscreen TUI mode only. Hide the column before you change the TUI mode in
+- `/arrows off` hides the arrows and `/arrows on` shows them. `/arrows` alone
+  toggles them. The choice persists in the session; a new session shows them.
+- Fullscreen TUI mode only. Hide the arrows before you change the TUI mode in
   `/settings`: pi does not switch modes while an overlay exists.
-- The closed column covers two cells of the transcript. The open list covers up
-  to half of the width.
-- The list needs pointer motion events. Pi does not ask for them inside tmux or
-  screen; there, a click on a mark still works.
 - It reads private `pi-tui` members. After a pi upgrade that renames them, no
-  marks show.
+  arrows show.
 
 ### pi-version
 
