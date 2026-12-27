@@ -69,14 +69,23 @@ function findBox(box: Box, scrollView: ScrollView): Box | undefined {
 	return undefined;
 }
 
-/** The first line with text of the message that starts at `row`. */
-function preview(lines: readonly string[], row: number): string {
+/**
+ * A line with text of the message that starts at `row`. For user messages the
+ * first one; for assistant messages the last one: a visible thinking block
+ * comes first, the answer last.
+ */
+function preview(lines: readonly string[], row: number, kind: "user" | "assistant"): string {
+	let first = "";
+	let last = "";
 	for (let i = row; i < lines.length; i++) {
 		const text = stripVTControlCharacters(lines[i]!).trim();
-		if (text) return text;
+		if (text) {
+			if (!first) first = text;
+			last = text;
+		}
 		if (lines[i]!.includes(MESSAGE_END)) break;
 	}
-	return "";
+	return kind === "user" ? first : last;
 }
 
 /** The user and assistant messages of the last rendered frame. */
@@ -91,8 +100,9 @@ function readTranscript(tui: TUI, userBg: string) {
 	const messages: Message[] = [];
 	lines.forEach((line, row) => {
 		// User and assistant messages both carry the marker; only the user ones have this background.
-		if (line.startsWith(MESSAGE_START))
-			messages.push({ row, text: preview(lines, row), kind: line.includes(userBg) ? "user" : "assistant" });
+		if (!line.startsWith(MESSAGE_START)) return;
+		const kind = line.includes(userBg) ? "user" : "assistant";
+		messages.push({ row, text: preview(lines, row, kind), kind });
 	});
 	return { scrollView, messages, top: box.rect.y, height: box.rect.height };
 }
