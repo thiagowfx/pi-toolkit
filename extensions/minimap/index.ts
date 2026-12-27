@@ -1,9 +1,12 @@
 /**
- * A column of marks at the right edge of the transcript, one per user message.
- * Hover the marks to open them into a list of the messages; click a row to
- * scroll to that message. The row of the message in view is heavier.
- * `/minimap` hides or shows the column; `/minimap on` and `/minimap off` set
- * it. The choice persists in the session.
+ * A column of marks at the right edge of the transcript, one per user message
+ * ("─") and per assistant answer ("·"). Hover the marks to open them into a
+ * list of the messages; click a row to scroll to that message. The row of the
+ * message in view is heavier. `/minimap` hides or shows the column;
+ * `/minimap on` and `/minimap off` set it. The choice persists in the session.
+ *
+ * An assistant message with tool calls emits no marker in pi, so only
+ * tool-free answers (the last answer of a turn) get a mark.
  *
  * Fullscreen TUI only: in regular mode the terminal owns the scrollback.
  */
@@ -46,6 +49,7 @@ interface ScrollView {
 interface Message {
 	row: number;
 	text: string;
+	kind: "user" | "assistant";
 }
 
 // pi-tui has no public API for these. The members are private, so each access
@@ -75,7 +79,7 @@ function preview(lines: readonly string[], row: number): string {
 	return "";
 }
 
-/** The user messages of the last rendered frame. */
+/** The user and assistant messages of the last rendered frame. */
 function readTranscript(tui: TUI, userBg: string) {
 	if (tui.mode !== "fullscreen") return undefined;
 	const internals = tui as unknown as Internals;
@@ -87,7 +91,8 @@ function readTranscript(tui: TUI, userBg: string) {
 	const messages: Message[] = [];
 	lines.forEach((line, row) => {
 		// User and assistant messages both carry the marker; only the user ones have this background.
-		if (line.startsWith(MESSAGE_START) && line.includes(userBg)) messages.push({ row, text: preview(lines, row) });
+		if (line.startsWith(MESSAGE_START))
+			messages.push({ row, text: preview(lines, row), kind: line.includes(userBg) ? "user" : "assistant" });
 	});
 	return { scrollView, messages, top: box.rect.y, height: box.rect.height };
 }
@@ -171,14 +176,17 @@ export default function (pi: ExtensionAPI) {
 						const theme = ctx.ui.theme;
 						const rows = drawn.map((message, i) => {
 							const isCurrent = first + i === current;
-							const mark = isCurrent ? theme.fg("accent", "━━") : theme.fg("dim", " ─");
+							const mark = isCurrent
+								? theme.fg("accent", message.kind === "user" ? "━━" : "●●")
+								: theme.fg("dim", message.kind === "user" ? " ─" : " ··");
 							if (!offset) return mark;
-							const room = width - MARKS_WIDTH - 3;
+							const room = width - MARKS_WIDTH - 5;
+							const kind = message.kind === "user" ? theme.fg("text", "›") : theme.fg("muted", "●");
 							let text = truncateToWidth(message.text, room, "…");
 							const pad = " ".repeat(Math.max(0, room - visibleWidth(text)));
 							text = theme.fg(isCurrent ? "accent" : "text", text);
 							if (i === hovered) text = theme.bold(theme.underline(text));
-							return `${theme.fg("borderMuted", "│")} ${text}${pad} ${mark}`;
+							return `${theme.fg("borderMuted", "│")} ${kind} ${text}${pad} ${mark}`;
 						});
 						if (!offset) return rows;
 						const border = "─".repeat(width - 2);

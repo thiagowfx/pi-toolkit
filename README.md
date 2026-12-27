@@ -15,7 +15,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `dream` | Weekly: starts the `dream` skill headless in the background to consolidate an Obsidian agent journal | `dreaming` while a run is active |
 | `goal` | `/goal <condition>`: keeps the agent working until a model judges the condition met | `◎ goal <elapsed>` |
 | `loop-guard` | Detects tool-call cycles, read thrash, repeated errors, and repeated prose; warns the model, then blocks the call | none |
-| `minimap` | Fullscreen: a mark for each user message at the right of the transcript; hover lists them, click scrolls | none (overlay at the right edge) |
+| `minimap` | Fullscreen: a mark for each user message and model answer at the right of the transcript; hover lists them, click scrolls | none (overlay at the right edge) |
 | `persistent-pty` | `pty_session` tool: stateful interactive PTY sessions (shell/REPL/SSH) that survive across turns; `waitFor` blocks until the output matches a regex | `PTY: N active` |
 | `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
 | `powerline-status` | Powerline footer: model (shade by output price: dimmer to brighter), thinking level, cwd, git branch, context, cache, cost | replaces the footer |
@@ -46,10 +46,14 @@ flowchart LR
 ### minimap
 
 A column of marks at the right edge of the transcript, one for each user
-message. A hover over the marks opens them into a list of the messages, one row
-for each mark. A click on a row, or on a mark, scrolls to that message. The mark
-of the message in view is heavier. At most 10 marks show, around the message in
-view; scroll to move them to other messages.
+message ("─") and each model answer ("·"). A hover over the marks opens them
+into a list of the messages, one row for each mark; "›" starts a user row,
+"●" an answer row. A click on a row, or on a mark, scrolls to that message.
+The mark of the message in view is heavier. At most 10 marks show, around the
+message in view; scroll to move them to other messages.
+
+An answer with tool calls emits no marker in pi, so only the tool-free answer
+at the end of a turn gets a mark.
 
 - `/minimap off` hides the column and `/minimap on` shows it. `/minimap` alone
   toggles it. The choice persists in the session; a new session shows it.
