@@ -49,7 +49,8 @@ Up ("▲") and down ("▼") arrows at the right edge of the transcript. A
 click on ▲ scrolls to the start of the previous message, a click on ▼ to the
 next one. User messages and model answers both count. A middle or right click
 jumps to the top (▲) or to the end (▼). An arrow dims when there is no
-message in its direction.
+message in its direction. The arrows hide while text is selected, and a copy
+never includes them.
 
 An answer with tool calls emits no marker in pi, so only the tool-free answer
 at the end of a turn counts as a message.

@@ -3,7 +3,8 @@
  * on ▲ scrolls to the start of the previous message, a click on ▼ to the next
  * one; user messages and assistant answers both count. A middle or right click
  * jumps to the top (▲) or to the end (▼). An arrow dims when there is no
- * message in its direction. `/arrows` hides or shows the arrows;
+ * message in its direction. The arrows hide while text is selected. `/arrows`
+ * hides or shows the arrows;
  * `/arrows on` and `/arrows off` set it. The choice persists in the session.
  *
  * An assistant message with tool calls emits no marker in pi, so only
@@ -40,6 +41,10 @@ interface ScrollView {
 interface Internals {
 	currentLayout?: { root: Box };
 	getPrimaryScrollView?(): ScrollView;
+	overlayStack?: { component: unknown }[];
+	isOverlayVisible?(entry: { component: unknown }): boolean;
+	hasOverlay(): boolean;
+	hasActiveSelection?(): boolean;
 }
 
 function findBox(box: Box, scrollView: ScrollView): Box | undefined {
@@ -50,6 +55,19 @@ function findBox(box: Box, scrollView: ScrollView): Box | undefined {
 	}
 	return undefined;
 }
+
+/**
+ * While `hasOverlay()` is true, pi-tui selects screen cells instead of transcript
+ * text: the copy includes the overlays, a drag does not scroll, and the
+ * scrollbar ignores the mouse. Do not count the arrows.
+ */
+function ignoreOverlay(tui: TUI, component: unknown) {
+	const internals = tui as unknown as Internals;
+	if (!internals.overlayStack || !internals.isOverlayVisible) return;
+	internals.hasOverlay = () =>
+		internals.overlayStack!.some((entry) => entry.component !== component && internals.isOverlayVisible!(entry));
+}
+
 
 /** The transcript rows at which a message starts, from the last rendered frame. */
 function readTranscript(tui: TUI) {
@@ -81,7 +99,7 @@ export default function (pi: ExtensionAPI) {
 				const key = (view: ReturnType<typeof read>) =>
 					view ? `${view.top},${view.height}:${view.scrollView.scrollTop}:${view.rows.join(",")}` : "";
 
-				return {
+				const component = {
 					render: (_width: number) => {
 						const view = read();
 						const frame = key(view);
@@ -89,7 +107,8 @@ export default function (pi: ExtensionAPI) {
 						queueMicrotask(() => {
 							if (!disposed && key(read()) !== frame) tui.requestRender();
 						});
-						if (!view || view.rows.length === 0) return [];
+						// The selection highlight would cover the arrows too.
+						if (!view || view.rows.length === 0 || (tui as unknown as Internals).hasActiveSelection?.()) return [];
 						const { scrollView, rows, top, height } = view;
 						options.row = top + Math.max(0, Math.floor((height - 2) / 2));
 						const theme = ctx.ui.theme;
@@ -123,6 +142,8 @@ export default function (pi: ExtensionAPI) {
 						disposed = true;
 					},
 				};
+				ignoreOverlay(tui, component);
+				return component;
 			},
 			{ overlay: true, overlayOptions: options },
 		);
