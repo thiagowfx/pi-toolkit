@@ -55,6 +55,12 @@ const BTW_COLOR_LIGHT = oklchColor(0.55, 0.16, 60);
 function btwColor(theme: Theme): Color {
 	return theme.appearance === "light" ? BTW_COLOR_LIGHT : BTW_COLOR_DARK;
 }
+
+// Print and JSON modes have no UI and ctx.ui.notify() is a no-op there.
+function report(ctx: ExtensionContext, message: string, level: "info" | "warning" | "error"): void {
+	if (ctx.hasUI) ctx.ui.notify(message, level);
+	else console.error(`[btw] ${message}`);
+}
 const LOADING_FRAMES = ["⡿", "⣟", "⣯", "⣷", "⣾", "⣽", "⣻", "⢿"] as const;
 const LOADING_INTERVAL_MS = 70;
 
@@ -329,12 +335,12 @@ export default function (pi: ExtensionAPI) {
 
 	const ask = async (question: string, ctx: ExtensionContext): Promise<void> => {
 		if (state.busy) {
-			ctx.ui.notify("btw: still answering the previous question", "warning");
+			report(ctx, "still answering the previous question", "warning");
 			return;
 		}
 		const model = cheapestAvailableModel(ctx);
 		if (!model) {
-			ctx.ui.notify("btw: no model available", "warning");
+			report(ctx, "no model available", "warning");
 			return;
 		}
 
@@ -410,8 +416,9 @@ export default function (pi: ExtensionAPI) {
 
 			if (!response) {
 				hideWidget(ctx);
-				ctx.ui.notify(
-					`btw: ${lastError ?? "request failed"} (${failedModel?.provider}/${failedModel?.id})`,
+				report(
+					ctx,
+					`${lastError ?? "request failed"} (${failedModel?.provider}/${failedModel?.id})`,
 					"error",
 				);
 				return;
@@ -420,16 +427,18 @@ export default function (pi: ExtensionAPI) {
 			const answer = sanitizeAnswerText(extractText(response.content));
 			hideWidget(ctx);
 			if (!answer) {
-				ctx.ui.notify("btw: model returned an empty answer", "warning");
+				report(ctx, "model returned an empty answer", "warning");
 				return;
 			}
 			state.lastAnswer = answer;
-			showAnswerWidget(ctx, answer);
+			// Headless the widget never shows; the answer would be lost.
+			if (ctx.hasUI) showAnswerWidget(ctx, answer);
+			else console.error(answer);
 		} catch (error) {
 			if (!state.sessionActive || controller.signal.aborted) return;
 			hideWidget(ctx);
 			const message = error instanceof Error ? error.message : String(error);
-			ctx.ui.notify(`btw: ${message}`, "error");
+			report(ctx, message, "error");
 		} finally {
 			if (state.abortController === controller) state.abortController = undefined;
 			state.busy = false;
@@ -437,14 +446,16 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("btw", {
-		description: "Ask a side question; the answer shows above the editor and never enters the conversation",
+		description: "Ask a side question: /btw <question>; the answer shows above the editor and never enters the conversation",
 		handler: async (args, ctx) => {
 			const question = args.trim();
 			if (!question) {
-				if (state.lastAnswer) {
+				if (state.lastAnswer && ctx.hasUI) {
 					showAnswerWidget(ctx, state.lastAnswer);
+				} else if (state.lastAnswer) {
+					console.error(state.lastAnswer);
 				} else {
-					ctx.ui.notify("usage: /btw <question>", "info");
+					report(ctx, "Usage: /btw <question>", "warning");
 				}
 				return;
 			}

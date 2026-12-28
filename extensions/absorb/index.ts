@@ -1,21 +1,17 @@
 /**
  * absorb: file the session's learnings into the Obsidian journal.
  *
- *   /absorb [args]   run absorb now (fires the absorb skill; args go to the skill)
- *   /absorb auto     auto mode on: absorb runs on its own after every run
- *   /absorb on       same as /absorb auto
- *   /absorb off      auto mode off
+ *   /absorb [args]  run absorb now (fires the absorb skill; args go to the skill)
+ *   /absorb-auto    auto mode on: absorb runs on its own after every run
+ *   /absorb-off     auto mode off
  *
- * Auto mode starts off; turn it on for knowledge sessions with /absorb auto.
+ * Auto mode starts off; turn it on for knowledge sessions with /absorb-auto.
  * When a run started by a user prompt is about to
  * settle, the extension appends a hidden absorb reminder and requests one
  * continuation. The agent then writes the session note and topic updates per
  * its journal instructions, or replies with one short line when the turn
  * taught nothing worth keeping. The reminder fires once per prompt; the
  * continuation run it starts is not user-armed, so there is no loop.
- *
- * /absorb takes fixed subcommand words by explicit user request, against the
- * one-command-per-action convention in the repo AGENTS.md.
  *
  * The toggle persists in the session as a custom entry (never entering the
  * LLM context), so a resumed session keeps it. Subagent and dream children
@@ -89,17 +85,8 @@ export default function (pi: ExtensionAPI) {
 	};
 
 	pi.registerCommand("absorb", {
-		description: "Run absorb now (args go to the skill); /absorb auto|on|off toggles auto-absorb",
+		description: "Run absorb now: /absorb [args] (args go to the skill)",
 		handler: async (args, ctx) => {
-			const word = args.trim().toLowerCase();
-			if (word === "auto" || word === "on") {
-				setEnabled(true, ctx);
-				return;
-			}
-			if (word === "off") {
-				setEnabled(false, ctx);
-				return;
-			}
 			state.skipArmOnce = true;
 			const command = args.trim() === "" ? "/skill:absorb" : `/skill:absorb ${args.trim()}`;
 			if (ctx.isIdle()) pi.sendUserMessage(command, { expandPromptTemplates: true });
@@ -118,6 +105,16 @@ export default function (pi: ExtensionAPI) {
 				await ctx.waitForIdle();
 			}
 		},
+	});
+
+	pi.registerCommand("absorb-auto", {
+		description: "Turn auto-absorb on: absorb runs on its own after every run",
+		handler: async (_args, ctx) => setEnabled(true, ctx),
+	});
+
+	pi.registerCommand("absorb-off", {
+		description: "Turn auto-absorb off",
+		handler: async (_args, ctx) => setEnabled(false, ctx),
 	});
 
 	pi.on("agent_start", () => {

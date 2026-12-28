@@ -103,6 +103,13 @@ function isStateEntry(entry: SessionEntry): entry is SessionEntry & { data: Pers
 	return data?.version === 1 && Array.isArray(data.sends);
 }
 
+// Print and JSON modes have no UI and ctx.ui.notify() is a no-op there.
+// Multi-line reports print bare; one-line notices get the extension prefix.
+function report(ctx: ExtensionContext, message: string, level: "info" | "warning" = "info"): void {
+	if (ctx.hasUI) ctx.ui.notify(message, level);
+	else console.error(message.includes("\n") ? message : `[scheduled-send] ${message}`);
+}
+
 export default function (pi: ExtensionAPI) {
 	const pending: PendingSend[] = [];
 	let ticker: ReturnType<typeof setInterval> | undefined;
@@ -314,7 +321,7 @@ export default function (pi: ExtensionAPI) {
 
 		arm(ctx, message, Date.now() + seconds * 1000, seconds);
 		persist();
-		ctx.ui.notify(`Scheduled: sending in ${formatDelay(seconds)}`, "info");
+		report(ctx, `Scheduled: sending in ${formatDelay(seconds)}`);
 		return true;
 	}
 
@@ -331,6 +338,10 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			let text = args.trim();
 			if (!text) {
+				if (!ctx.hasUI) {
+					report(ctx, "Usage: /schedule <delay>: <message>, e.g. /schedule 5m: check the build", "warning");
+					return;
+				}
 				const input = await ctx.ui.input("Message to schedule:", "5m: ...");
 				if (!input) return;
 				text = input;
@@ -352,9 +363,7 @@ export default function (pi: ExtensionAPI) {
 						? ["No scheduled sends pending"]
 						: [`${pending.length} scheduled send${pending.length === 1 ? "" : "s"}`];
 				sorted().forEach((p, i) => lines.push(`  ${i + 1}. ${lineFor(p)}`));
-				// notify is a no-op in print mode.
-				if (ctx.hasUI) ctx.ui.notify(lines.join("\n"), "info");
-				else console.error(lines.join("\n"));
+				report(ctx, lines.join("\n"));
 				return;
 			}
 
@@ -520,7 +529,7 @@ export default function (pi: ExtensionAPI) {
 			for (const p of [...pending]) cancelEntry(p);
 			updateStatus(ctx);
 			reportProgramStatus();
-			ctx.ui.notify(count === 0 ? "No scheduled sends pending" : `Cancelled ${count} scheduled send${count === 1 ? "" : "s"}`, "info");
+			report(ctx, count === 0 ? "No scheduled sends pending" : `Cancelled ${count} scheduled send${count === 1 ? "" : "s"}`);
 		},
 	});
 }

@@ -41,14 +41,27 @@ it), and add the command to the README "Prompts" list. The `./prompts/*.md` glob
 
 ## Commands
 
+Every command has the same interface:
+
 - One command per action: `/name-action`, not `/name action`. Pi lists commands, not their
   arguments, so a subcommand is hard to find. Examples: `/goal` and `/goal-clear`,
-  `/dream`, `/dream-plan`, and `/dream-run`.
-- The bare `/name` does the main or read-only action, for example show the status.
-- Free-text arguments are fine (`/btw <question>`, `/schedule 5m: ...`). The rule is about
-  fixed subcommand words.
-- `pi -p /name` runs a command headless, without a model call. `ctx.ui.notify` is a no-op
-  there, so a command that reports text prints it to stderr when `ctx.hasUI` is false.
+  `/dream`, `/dream-plan`, and `/dream-run`, `/stash`, `/stash-pop`, and `/stash-clear`.
+- The bare `/name` does the main action. When the extension owns one piece of state, the
+  bare command shows its status (`/goal`, `/dream`). When the main action creates items,
+  the list command is the plural (`/schedules`, `/subagents`, `/todos`).
+- A toggle takes `on|off` arguments only when the bare command toggles (`/arrows`). Any
+  other fixed word is a separate command (`/absorb-auto`, `/absorb-off`).
+- Aliases of built-in commands are the naming exception (`/clear` for `/new`, `/rename`
+  for `/name`).
+- Arguments are free text (`/btw <question>`, `/schedule 5m: ...`). A missing required
+  argument yields `Usage: /name <arg>` at warning level, unless the bare form has its own
+  meaning (status, last answer, an interactive prompt in the TUI).
+- A command reports its result. With a UI: `ctx.ui.notify`, or the widget or overlay that
+  is the point of the command. In print and JSON modes `ctx.ui.notify` is a no-op, so the
+  same text goes to stderr through a local `report` helper: one-line notices get a
+  `[<name>]` prefix, multi-line reports print bare. A command stays silent only when the
+  UI itself is the feedback (the `/arrows` toggle).
+- `pi -p /name` runs a command headless, without a model call.
 
 ## Extension conventions
 

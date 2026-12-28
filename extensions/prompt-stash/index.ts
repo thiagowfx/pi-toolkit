@@ -4,7 +4,9 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 //
 //   ctrl+s        stash the current editor text aside and clear the editor
 //   ctrl+shift+s  pop the most recent stash back into the editor
-//   /stash        list / pop / clear stashed prompts
+//   /stash        list stashed prompts
+//   /stash-pop    pop the most recent stash back into the editor
+//   /stash-clear  drop all stashes
 //
 // Stashes are a LIFO stack persisted in the session (via appendEntry), so they
 // survive restarts and /reload. They never enter the LLM context.
@@ -12,6 +14,13 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 const ENTRY_TYPE = "prompt-stash";
 
 type StashState = { stack: string[] };
+
+// Print and JSON modes have no UI and ctx.ui.notify() is a no-op there.
+// Multi-line reports print bare; one-line notices get the extension prefix.
+const report = (ctx: ExtensionContext, message: string, level: "info" | "warning" = "info") => {
+	if (ctx.hasUI) ctx.ui.notify(message, level);
+	else console.error(message.includes("\n") ? message : `[prompt-stash] ${message}`);
+};
 
 export default function (pi: ExtensionAPI) {
 	const state: StashState = { stack: [] };
@@ -115,53 +124,45 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("stash", {
-		description: "List, pop, or clear stashed prompts",
-		getArgumentCompletions: (prefix) => {
-			const items = [
-				{ value: "list", label: "list — show stashed prompts" },
-				{ value: "pop", label: "pop — restore the most recent stash" },
-				{ value: "clear", label: "clear — drop all stashes" },
-			];
-			const filtered = items.filter((i) => i.value.startsWith(prefix));
-			return filtered.length > 0 ? filtered : null;
-		},
-		handler: async (args, ctx) => {
-			const sub = args.trim() || "list";
-
-			if (sub === "clear") {
-				state.stack = [];
-				persist(ctx);
-				ctx.ui.notify("Cleared all stashes", "info");
-				return;
-			}
-
-			if (sub === "pop") {
-				// Print and JSON modes have no editor to put the text in; popping would lose it.
-				if (!ctx.hasUI) {
-					console.error("/stash pop needs an editor (TUI or RPC)");
-					return;
-				}
-				const popped = state.stack.pop();
-				if (popped === undefined) {
-					ctx.ui.notify("Stash is empty", "info");
-					return;
-				}
-				persist(ctx);
-				const current = ctx.ui.getEditorText();
-				ctx.ui.setEditorText(current.trim() ? `${current}\n${popped}` : popped);
-				ctx.ui.notify(`Popped stash (${state.stack.length} left)`, "info");
-				return;
-			}
-
-			// list (default)
+		description: "List stashed prompts",
+		handler: async (_args, ctx) => {
 			if (state.stack.length === 0) {
-				ctx.ui.notify("No stashed prompts", "info");
+				report(ctx, "No stashed prompts");
 				return;
 			}
 			const lines = state.stack
 				.map((t, i) => `${state.stack.length - i}. ${preview(t)}`)
 				.reverse();
-			ctx.ui.notify(`Stashed prompts:\n${lines.join("\n")}`, "info");
+			report(ctx, `Stashed prompts:\n${lines.join("\n")}`);
+		},
+	});
+
+	pi.registerCommand("stash-pop", {
+		description: "Pop the most recent stashed prompt back into the editor",
+		handler: async (_args, ctx) => {
+			// Print and JSON modes have no editor to put the text in; popping would lose it.
+			if (!ctx.hasUI) {
+				console.error("[prompt-stash] /stash-pop needs an editor (TUI or RPC)");
+				return;
+			}
+			const popped = state.stack.pop();
+			if (popped === undefined) {
+				ctx.ui.notify("Stash is empty", "info");
+				return;
+			}
+			persist(ctx);
+			const current = ctx.ui.getEditorText();
+			ctx.ui.setEditorText(current.trim() ? `${current}\n${popped}` : popped);
+			ctx.ui.notify(`Popped stash (${state.stack.length} left)`, "info");
+		},
+	});
+
+	pi.registerCommand("stash-clear", {
+		description: "Drop all stashed prompts",
+		handler: async (_args, ctx) => {
+			state.stack = [];
+			persist(ctx);
+			report(ctx, "Cleared all stashes");
 		},
 	});
 }

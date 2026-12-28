@@ -168,14 +168,19 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("arrows", {
-		description: "Show or hide the scroll arrows: /arrows [on|off]",
+		description: "Show or hide the scroll arrows: /arrows toggles, /arrows on|off sets",
 		getArgumentCompletions: (prefix) => {
 			// No list for a complete word, or Enter accepts it instead of running the command.
 			const words = WORDS.filter((word) => word !== prefix && word.startsWith(prefix));
 			return words.length > 0 ? words.map((word) => ({ value: word, label: word })) : null;
 		},
 		handler: async (args, ctx) => {
-			if (ctx.mode !== "tui") return;
+			if (ctx.mode !== "tui") {
+				// Print and JSON modes have no UI and ctx.ui.notify() is a no-op there.
+				if (ctx.hasUI) ctx.ui.notify("Arrows need the fullscreen TUI", "warning");
+				else console.error("[arrows] /arrows needs the fullscreen TUI");
+				return;
+			}
 			const word = args.trim().toLowerCase();
 			if (word && !WORDS.includes(word)) {
 				ctx.ui.notify("Usage: /arrows [on|off]", "warning");

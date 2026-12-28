@@ -320,6 +320,13 @@ function showLoadingWidget(ctx: ExtensionContext): void {
 	ctx.ui.setWidget(WIDGET_KEY, (tui, theme) => new LoadingLine(tui, theme));
 }
 
+// Print and JSON modes have no UI and ctx.ui.notify() is a no-op there.
+// Multi-line reports print bare; one-line notices get the extension prefix.
+function report(ctx: ExtensionContext, message: string, level: "info" | "warning" | "error"): void {
+	if (ctx.hasUI) ctx.ui.notify(message, level);
+	else console.error(message.includes("\n") ? message : `[session-recap] ${message}`);
+}
+
 function hideWidget(ctx: ExtensionContext): void {
 	if (!ctx.hasUI) return;
 	ctx.ui.setWidget(WIDGET_KEY, undefined);
@@ -510,10 +517,7 @@ async function generateRecap(
 		if (!response) {
 			if (options.manual) {
 				hideWidget(ctx);
-				ctx.ui.notify(
-					`session-recap: ${lastError ?? "request failed"} (${failedModel?.provider}/${failedModel?.id})`,
-					"error",
-				);
+				report(ctx, `${lastError ?? "request failed"} (${failedModel?.provider}/${failedModel?.id})`, "error");
 			}
 			return;
 		}
@@ -522,7 +526,7 @@ async function generateRecap(
 			const card = sanitizeCardText(extractText(response.content));
 			hideWidget(ctx);
 			if (!card) {
-				ctx.ui.notify("session-recap: model returned an empty recap", "warning");
+				report(ctx, "model returned an empty recap", "warning");
 				return;
 			}
 			pi.appendEntry<CardState>(CARD_ENTRY_TYPE, {
@@ -530,6 +534,8 @@ async function generateRecap(
 				recap: card,
 				timestamp: Date.now(),
 			});
+			// Headless the card never renders; the recap would be lost.
+			if (!ctx.hasUI) console.error(card);
 			return;
 		}
 
@@ -537,7 +543,7 @@ async function generateRecap(
 		if (!recap) {
 			if (options.manual) {
 				hideWidget(ctx);
-				ctx.ui.notify("session-recap: model returned an empty recap", "warning");
+				report(ctx, "model returned an empty recap", "warning");
 			}
 			return;
 		}
@@ -557,7 +563,7 @@ async function generateRecap(
 		if (options.manual) {
 			hideWidget(ctx);
 			const message = error instanceof Error ? error.message : String(error);
-			ctx.ui.notify(`session-recap: ${message}`, "error");
+			report(ctx, message, "error");
 		}
 		// Automatic recaps are best-effort: keep the previous recap on transient failures.
 	} finally {

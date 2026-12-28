@@ -9,7 +9,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `alias` | `/clear` for `/new`, `/rename` for `/name` (shows current name with no argument) | none |
 | `arrows` | Fullscreen: up/down arrows at the right of the transcript; click scrolls to the previous or next message | none (overlay at the right edge) |
 | `ask-user-question` | `ask_user_question` tool: the model asks 1-4 multiple-choice questions in one dialog | none |
-| `absorb` | `/absorb` runs the absorb skill now; auto mode files the turn's learnings into the Obsidian journal after every run on its own | `✎ absorb` |
+| `absorb` | `/absorb` runs the absorb skill now; auto mode (`/absorb-auto`, `/absorb-off`) files the turn's learnings into the Obsidian journal after every run on its own | `✎ absorb` |
 | `awake-guard` | Keeps the Mac awake (caffeinate) while the agent runs a turn | none |
 | `btw` | `/btw <question>` asks a side question; the answer shows in a widget above the editor and never enters the conversation | none (widget above the editor) |
 | `double-paste` | Second paste expands collapsed `[paste #N]` markers inline | `paste again to expand` hint |
@@ -19,7 +19,7 @@ Personal toolkit of [pi](https://pi.dev) extensions.
 | `persistent-pty` | `pty_session` tool: stateful interactive PTY sessions (shell/REPL/SSH) that survive across turns; `waitFor` blocks until the output matches a regex | `PTY: N active` |
 | `pi-version` | Warns when the running pi is outdated or its version dir was removed | red/yellow version warning |
 | `powerline-status` | Powerline footer: model (shade by output price: dimmer to brighter), thinking level, cwd, git branch, context, cache, cost | replaces the footer |
-| `prompt-stash` | `Ctrl+S` stashes editor text; `Ctrl+Shift+S` pops; `/stash` lists | `[⎇ N stashed]` |
+| `prompt-stash` | `Ctrl+S` stashes editor text; `Ctrl+Shift+S` pops; `/stash` lists, `/stash-pop` pops, `/stash-clear` drops all | `[⎇ N stashed]` |
 | `quit` | `finish_and_exit` tool: the model ends the pi session on its own (e.g. at the end of the `/burn` skill) | none |
 | `scheduled-send` | `Alt+Shift+Enter` sends the editor text after a delay | `⏰ N scheduled` while sends are pending |
 | `session-id` | Current session ID, copyable for `pi --session <id>` | `sid:<uuid>` |
@@ -89,6 +89,7 @@ Recaps the session in two forms.
 - The widget recap clears when you send a message. The latest widget recap
   persists in the session (outside the LLM context), so a resumed session
   shows it without a model call.
+- Headless (`pi -p /recap`): the card prints to stderr instead.
 - Uses the cheapest available model automatically (recap prompts are
   input-heavy, so input price decides; ties prefer non-Google models, then
   output price); each request gets a fresh session ID and no cache retention,
@@ -129,7 +130,7 @@ its own after every run.
 - `/absorb [args]` runs absorb now: it fires the absorb skill as a user
   message, with the args appended (`/absorb <url>` works like
   `/skill:absorb <url>`).
-  `/absorb auto` (or `on`) turns auto mode on, `/absorb off` turns it off.
+  `/absorb-auto` turns auto mode on, `/absorb-off` turns it off.
   Auto mode starts off; turn it on for knowledge sessions.
 - In auto mode, when a run started by a user prompt is about to settle, the
   extension appends a hidden absorb reminder and requests one continuation.
@@ -141,9 +142,7 @@ its own after every run.
   absorb-now run does not trigger auto mode: the skill already absorbed.
 - The toggle persists in the session, so a resumed session keeps it.
 - Auto mode costs one full model request per run; on a chatty session with
-  little to file, `/absorb off` turns it off.
-- `/absorb` takes fixed subcommand words by user request, against the
-  one-command-per-action convention in `AGENTS.md`.
+  little to file, `/absorb-off` turns it off.
 - Does nothing in subagent and dream children.
 
 ### btw

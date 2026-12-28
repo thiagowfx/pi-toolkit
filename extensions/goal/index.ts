@@ -114,10 +114,11 @@ function sanitize(text: string, maxChars: number): string {
 
 // Print and JSON modes have no UI, and ctx.ui.notify() is a no-op there, so
 // pauses and verdicts would vanish. stderr keeps them visible and out of the
-// final answer on stdout.
+// final answer on stdout. Multi-line reports print bare; one-line notices get
+// the extension prefix.
 function notify(ctx: ExtensionContext, message: string, level: "info" | "warning" | "error"): void {
 	if (ctx.hasUI) ctx.ui.notify(message, level);
-	else console.error(`[goal] ${message}`);
+	else console.error(message.includes("\n") ? message : `[goal] ${message}`);
 }
 
 // --- Evaluator -----------------------------------------------------------------
@@ -380,7 +381,7 @@ export default function (pi: ExtensionAPI) {
 				`took ${formatDuration(last.durationMs)}, ${last.evaluations} evaluation(s). ${last.reason}`,
 			].join("\n");
 		}
-		return "no goal set. Usage: /goal <condition>";
+		return "No goal set. Usage: /goal <condition>";
 	};
 
 	pi.registerCommand("goal", {
@@ -392,11 +393,11 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			if (CLEAR_WORDS.has(condition.toLowerCase())) {
-				notify(ctx, "goal: to remove the goal, use /goal-clear", "warning");
+				notify(ctx, "To remove the goal, use /goal-clear", "warning");
 				return;
 			}
 			if (condition.length > MAX_CONDITION_CHARS) {
-				notify(ctx, `goal: condition is ${condition.length} characters; the limit is ${MAX_CONDITION_CHARS}`, "error");
+				notify(ctx, `Condition is ${condition.length} characters; the limit is ${MAX_CONDITION_CHARS}`, "error");
 				return;
 			}
 			await setGoal(condition, ctx);

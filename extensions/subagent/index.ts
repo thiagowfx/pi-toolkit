@@ -383,6 +383,13 @@ function summary(run: Run | ResultDetails, elapsedMs: number): string {
 	return parts.join(" · ");
 }
 
+// Print and JSON modes have no UI and ctx.ui.notify() is a no-op there.
+// Multi-line reports print bare; one-line notices get the extension prefix.
+function report(ctx: ExtensionContext, message: string, level: "info" | "warning"): void {
+	if (ctx.hasUI) ctx.ui.notify(message, level);
+	else console.error(message.includes("\n") ? message : `[subagent] ${message}`);
+}
+
 export default function (pi: ExtensionAPI) {
 	// Children load this package too; do not let them spawn grandchildren.
 	if (process.env[CHILD_ENV] === "1") return;
@@ -1123,16 +1130,16 @@ export default function (pi: ExtensionAPI) {
 		handler: async (args, ctx) => {
 			const task = args.trim();
 			if (!task) {
-				ctx.ui.notify("Usage: /subagent <task>", "warning");
+				report(ctx, "Usage: /subagent <task>", "warning");
 				return;
 			}
 			const blocker = spawnBlocker();
 			if (blocker) {
-				ctx.ui.notify(blocker, "warning");
+				report(ctx, blocker, "warning");
 				return;
 			}
 			const run = start(task, ctx);
-			ctx.ui.notify(`Started subagent ${run.name}`, "info");
+			report(ctx, `Started subagent ${run.name}`, "info");
 			// Tell the model, and mark the start in /tree; the tool path gets both from its tool result.
 			pi.sendMessage(
 				{
@@ -1151,7 +1158,7 @@ export default function (pi: ExtensionAPI) {
 		description: "List subagents; pick one to peek at its activity or stop it",
 		handler: async (_args, ctx) => {
 			if (runs.length === 0) {
-				ctx.ui.notify("No subagents in this session", "info");
+				report(ctx, "No subagents in this session", "info");
 				return;
 			}
 			const now = Date.now();
@@ -1159,6 +1166,11 @@ export default function (pi: ExtensionAPI) {
 				const label = `${statusIcon(r.status)} ${r.name} ${summary(r, (r.endedAt ?? now) - r.startedAt)} — ${oneLine(r.task, 60)}`;
 				return { label, run: r };
 			});
+			// Print and JSON modes have no select dialog; the plain list still reports.
+			if (!ctx.hasUI) {
+				console.error(labels.map((l) => l.label).join("\n"));
+				return;
+			}
 			const choice = await ctx.ui.select(
 				"Subagents",
 				labels.map((l) => l.label),
@@ -1170,7 +1182,7 @@ export default function (pi: ExtensionAPI) {
 			} else if (run.status === "running") {
 				if (await ctx.ui.confirm(`Stop subagent ${run.name}?`, oneLine(run.task, 200))) stop(run);
 			} else if (run.sessionId) {
-				ctx.ui.notify(`Transcript: pi --session ${run.sessionId}`, "info");
+				report(ctx, `Transcript: pi --session ${run.sessionId}`, "info");
 			}
 		},
 	});
