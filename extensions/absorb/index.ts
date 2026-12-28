@@ -34,7 +34,7 @@ const REMINDER_MESSAGE_TYPE = "absorb-reminder";
 const AGENT_START_TIMEOUT_MS = 30_000;
 
 const ABSORB_REMINDER = [
-	"Auto-absorb: file what this turn taught into your Obsidian journal, per your journal instructions.",
+	"Auto-absorb: absorb what this turn taught into your Obsidian journal, per your journal instructions.",
 	"Keep durable facts with their source and checked date, decisions and their reasons, and reusable commands and workarounds.",
 	"Update the session note and the matching topic notes. Write directly; do not ask.",
 	"If the turn taught nothing worth keeping (a trivial answer, no new facts or decisions), reply with one short line and write nothing.",
