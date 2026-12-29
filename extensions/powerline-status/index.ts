@@ -26,6 +26,7 @@ interface ThemeLike {
 	fg(color: PowerlineColor, text: string): string;
 	bold(text: string): string;
 	inverse(text: string): string;
+	underline(text: string): string;
 }
 
 export interface UsageTotals {
@@ -145,8 +146,18 @@ function withIcon(icon: string, text: string): string {
 	return icon ? `${icon} ${text}` : text;
 }
 
+const LARGE_CONTEXT_TOKENS = 200_000;
+
 // Emphasis rises with the fill level: dim, plain, yellow, bold yellow, red block.
-function contextStyle(theme: ThemeLike, percent: number, text: string): string {
+// Underline marks a large token count, which a low percentage of a large window hides.
+function contextStyle(theme: ThemeLike, context: ContextUsage, text: string): string {
+	const percent = context.percent ?? 0;
+	if ((context.tokens ?? 0) <= LARGE_CONTEXT_TOKENS) return fillStyle(theme, percent, text);
+	// Never dim: a dim underline is easy to miss.
+	return theme.underline(fillStyle(theme, Math.max(percent, 41), text));
+}
+
+function fillStyle(theme: ThemeLike, percent: number, text: string): string {
 	if (percent > 90) return theme.inverse(theme.bold(theme.fg("error", ` ${text} `)));
 	if (percent > 80) return theme.bold(theme.fg("warning", text));
 	if (percent > 65) return theme.fg("warning", text);
@@ -194,7 +205,7 @@ function buildSegments(state: PowerlineState, theme: ThemeLike): Segment[] {
 
 	if (state.context) {
 		const text = withIcon(icons.context, contextText(state.context));
-		segments.push(segment(contextStyle(theme, state.context.percent ?? 0, text)));
+		segments.push(segment(contextStyle(theme, state.context, text)));
 	}
 	if (state.usage.cacheRead > 0) {
 		segments.push(segment(theme.fg("muted", [icons.cache, icons.input, formatTokens(state.usage.cacheRead)].filter(Boolean).join(" "))));
