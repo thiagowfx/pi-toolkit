@@ -24,6 +24,8 @@ type PowerlineColor = "accent" | "dim" | "error" | "muted" | "success" | "text" 
 
 interface ThemeLike {
 	fg(color: PowerlineColor, text: string): string;
+	bold(text: string): string;
+	inverse(text: string): string;
 }
 
 export interface UsageTotals {
@@ -143,13 +145,18 @@ function withIcon(icon: string, text: string): string {
 	return icon ? `${icon} ${text}` : text;
 }
 
-function contextColor(theme: ThemeLike, context: ContextUsage): string {
-	const text = context.tokens === null || context.percent === null
-		? `?/${formatTokens(context.contextWindow)}`
-		: `${formatTokens(context.tokens)}/${formatTokens(context.contextWindow)} (${context.percent.toFixed(1)}%)`;
-	if ((context.percent ?? 0) > 90) return theme.fg("error", text);
-	if ((context.percent ?? 0) > 70) return theme.fg("warning", text);
+// Emphasis rises with the fill level: dim, plain, yellow, bold yellow, red block.
+function contextStyle(theme: ThemeLike, percent: number, text: string): string {
+	if (percent > 90) return theme.inverse(theme.bold(theme.fg("error", ` ${text} `)));
+	if (percent > 80) return theme.bold(theme.fg("warning", text));
+	if (percent > 65) return theme.fg("warning", text);
+	if (percent > 40) return theme.fg("text", text);
 	return theme.fg("dim", text);
+}
+
+function contextText(context: ContextUsage): string {
+	if (context.tokens === null || context.percent === null) return `?/${formatTokens(context.contextWindow)}`;
+	return `${formatTokens(context.tokens)}/${formatTokens(context.contextWindow)} (${context.percent.toFixed(1)}%)`;
 }
 
 function sanitizeStatus(text: string): string {
@@ -186,7 +193,8 @@ function buildSegments(state: PowerlineState, theme: ThemeLike): Segment[] {
 	if (state.branch) segments.push(segment(theme.fg("success", withIcon(icons.branch, state.branch))));
 
 	if (state.context) {
-		segments.push(segment(withIcon(icons.context, contextColor(theme, state.context))));
+		const text = withIcon(icons.context, contextText(state.context));
+		segments.push(segment(contextStyle(theme, state.context.percent ?? 0, text)));
 	}
 	if (state.usage.cacheRead > 0) {
 		segments.push(segment(theme.fg("muted", [icons.cache, icons.input, formatTokens(state.usage.cacheRead)].filter(Boolean).join(" "))));
