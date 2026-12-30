@@ -28,7 +28,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const MAX_HOLD_MS = 30 * 60 * 1000;
 
-export class AwakeGuard {
+class AwakeGuard {
 	private activeLocks: string[] = [];
 	private child: ChildProcess | null = null;
 	private maxHoldTimer: ReturnType<typeof setTimeout> | null = null;
@@ -84,10 +84,6 @@ export class AwakeGuard {
 		this.clearSafetyTimer();
 		this.activeLocks = [];
 		this.terminateChild();
-	}
-
-	get pid(): number | null {
-		return this.child?.pid ?? null;
 	}
 
 	private refreshSafetyTimer(): void {
