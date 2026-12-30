@@ -288,6 +288,13 @@ consolidation pass over an Obsidian agent journal.
   (`sessions/`, open one with `pi --session <path>`) live under
   `~/.pi/agent/dream/runs/<run-id>/`; the lock is `~/.pi/agent/dream/lock`.
   A failed run writes no report; the next automatic try waits 12 hours.
+- **Git:** when the vault is the top of a git repo, the runner commits all
+  changes before the run (`dream <run-id>: snapshot`) and after each batch and
+  the consolidate step. A step that changed nothing makes no commit. The run
+  stops when the snapshot fails. At the end, `status.log` (and dream-log, and
+  `/dream`) shows the `git diff <from>..<to>` command for the whole run. Edits
+  made to the vault during a run are part of that diff. Without git or a repo,
+  the run does no git.
 - **Commands:** `/dream` (status), `/dream-plan` (batches, no run),
   `/dream-run` (start now, also the first run). A run that stops before its
   `end` line is unfinished: `/dream-run` resumes it instead of planning a new
@@ -296,6 +303,8 @@ consolidation pass over an Obsidian agent journal.
   run the same commands headless (`pi -p --no-session`), with no model call.
   `just dream-run -w` (or `--watch`) follows the run with dream-log after
   starting it.
+  `just dream-diff [run-id]` shows the commits and diffs of a run, the newest
+  by default.
   `just dream-stop [run-id]` stops a live run: it terminates the runner's process
   group, so the batch in flight dies too, and removes the lock.
 - **Watch a run:** `just dream-log [run-id] [--once]` follows a run live: each

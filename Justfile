@@ -58,6 +58,20 @@ alias dream-tail := dream-log
 dream-log *args:
     @node extensions/dream/log.ts {{ args }}
 
+# Show the vault commits and diffs of a dream run (newest by default)
+[group('dream')]
+dream-diff run="":
+    #!/bin/sh
+    set -eu
+    dir="$HOME/.pi/agent/dream/runs"
+    id="{{ run }}"
+    if [ -z "$id" ]; then id=$(ls "$dir" | sort | tail -1); fi
+    [ -n "$id" ] || { echo "no dream runs" >&2; exit 1; }
+    range=$(cat "$dir/$id/git-range" 2>/dev/null) || { echo "no git history for dream run $id" >&2; exit 1; }
+    vault=$(node -p 'require(process.argv[1]).vault' "$dir/$id/plan.json")
+    if git -C "$vault" diff --quiet "$range"; then echo "dream run $id changed nothing"; exit 0; fi
+    git -C "$vault" log --reverse --stat --patch "$range"
+
 # Stop a dream run (newest by default): terminates the runner process group, so the batch in flight dies too
 [group('dream')]
 dream-stop run="":

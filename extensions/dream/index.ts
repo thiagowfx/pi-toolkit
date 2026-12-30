@@ -19,6 +19,9 @@
  *   Without `model`, runs use the model of the session that starts them. `thinking`
  *   defaults to that session's thinking level.
  * - Run state (plan, batches, logs, lock) lives under `~/.pi/agent/dream/`, not in the vault.
+ * - Git: when the vault is the top of a git repo, the runner commits a snapshot before the
+ *   run and the changes after each step, and writes the run's range to `git-range` in the
+ *   run dir. Without git or a repo, the run does no git.
  * - A run that stops before writing "end" is unfinished: the next `/dream-run` resumes it
  *   instead of planning a new one. The runner skips batches with "exit 0" in status.log.
  * - Sandbox: a run cannot start from a sandboxed session. The runner would inherit the
@@ -97,7 +100,32 @@ opts=""
 run_id=$(basename "$run_dir")
 mkdir -p "$run_dir/logs" "$run_dir/sessions"
 log() { printf '%s %s\\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$run_dir/status.log"; }
+# The runner starts in the vault. Commit only to the vault's own repo, never to an outer one.
+use_git=0
+[ "$(git rev-parse --show-toplevel 2>/dev/null)" -ef . ] && use_git=1
+# A step that changed nothing makes no commit.
+commit() {
+  git add -A || return 1
+  git diff --cached --quiet && return 0
+  git commit -q -m "dream $run_id: $1" || return 1
+  log "commit $(git rev-parse --short HEAD) $1:$(git diff --shortstat HEAD~1 HEAD 2>/dev/null)"
+}
+# git-range is "<snapshot>..<last step>".
+record() {
+  [ "$use_git" = 1 ] || return 0
+  commit "$1" || log "commit failed: $1, see runner.log"
+  printf '%s..%s\\n' "$base" "$(git rev-parse --short HEAD)" > "$run_dir/git-range"
+}
 log "start"
+if [ "$use_git" = 1 ]; then
+  # A dream overwrites notes, so it does not run without the snapshot.
+  if ! git symbolic-ref -q HEAD >/dev/null || [ -e "$(git rev-parse --git-path MERGE_HEAD)" ] || ! commit snapshot; then
+    log "snapshot failed (detached HEAD, merge, or commit error), see runner.log"
+    exit 1
+  fi
+  # A resumed run keeps the base of its first attempt.
+  if [ -s "$run_dir/git-range" ]; then base=$(cut -d. -f1 "$run_dir/git-range"); else base=$(git rev-parse --short HEAD); fi
+fi
 for batch in "$run_dir"/batches/*.txt; do
   id=$(basename "$batch" .txt)
   # A resumed run skips the batches a previous attempt finished.
@@ -111,10 +139,16 @@ for batch in "$run_dir"/batches/*.txt; do
   [ -s "$lock" ] || printf '%s\n' $$ > "$lock"
   "$pi" -p $opts --session-dir "$run_dir/sessions" --name "dream $run_id batch $id" "/skill:dream batch $run_dir $id" > "$run_dir/logs/$id.log" 2>&1
   log "batch $id exit $?"
+  record "batch $id"
 done
 log "consolidate start"
 "$pi" -p $opts --session-dir "$run_dir/sessions" --name "dream $run_id consolidate" "/skill:dream consolidate $run_dir" > "$run_dir/logs/consolidate.log" 2>&1
 log "consolidate exit $?"
+record consolidate
+if [ "$use_git" = 1 ]; then
+  range=$(cat "$run_dir/git-range")
+  if git diff --quiet "$range"; then log "no vault changes"; else log "diff: git -C '$(pwd)' diff $range"; fi
+fi
 log "end"
 `;
 
@@ -478,6 +512,16 @@ function lastStatusLine(runId: string): string | undefined {
 	}
 }
 
+/** Command that shows everything a run changed; undefined when the run did no git. */
+function diffCommand(cfg: Config, runId: string): string | undefined {
+	try {
+		const range = readFileSync(join(RUNS_DIR, runId, "git-range"), "utf8").trim();
+		return `git -C '${cfg.vault}' diff ${range}`;
+	} catch {
+		return undefined;
+	}
+}
+
 function status(cfg: Config, now: Date): string {
 	const last = lastDream(cfg);
 	const pid = runningPid();
@@ -495,6 +539,8 @@ function status(cfg: Config, now: Date): string {
 	const unfinished = pid === undefined ? unfinishedRun() : undefined;
 	if (unfinished) lines.push(`unfinished: ${unfinished.plan.runId} (${unfinished.done} of ${plural(unfinished.plan.batches.length, "batch", "batches")} done); /dream-run resumes it`);
 	if (attempt) lines.push(`last run dir: ${join(RUNS_DIR, attempt.id)}`);
+	const diff = attempt && diffCommand(cfg, attempt.id);
+	if (diff) lines.push(`last run diff: ${diff}`);
 	return lines.join("\n");
 }
 

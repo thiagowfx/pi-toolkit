@@ -278,6 +278,8 @@ function main(): void {
 					}
 				}
 				current = undefined;
+			} else if (/^(commit |snapshot failed|diff: |no vault changes)/.test(m[2])) {
+				out(`${t} ${dim(m[2])}`);
 			} else if (m[2] === "end") {
 				const cost = steps.reduce((n, s) => n + s.cost, 0);
 				const errors = steps.reduce((n, s) => n + s.errors, 0);
