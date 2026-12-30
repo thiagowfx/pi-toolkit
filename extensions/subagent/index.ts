@@ -234,8 +234,6 @@ const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
 
 // hc terminals get a fresh login environment, not this process's. The wrapper
 // sources this file so the child sees the same env a direct spawn would get.
-// hc terminals get a fresh login environment, not this process's. The wrapper
-// sources this file so the child sees the same env a direct spawn would get.
 // Inside the sandbox the env also holds the sandbox's own proxy, CA and SSH
 // wiring; a herdr child runs outside the sandbox and its own sandbox instance
 // rejects those, so they stay out.

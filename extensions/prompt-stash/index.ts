@@ -89,7 +89,6 @@ export default function (pi: ExtensionAPI) {
 		popIntoEditor(ctx);
 	});
 
-	// Stash: push current editor text, clear the editor.
 	pi.registerShortcut("ctrl+s", {
 		description: "Stash the current prompt",
 		handler: async (ctx) => {
@@ -106,7 +105,6 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	// Pop: restore the most recent stash into the editor.
 	pi.registerShortcut("ctrl+shift+s", {
 		description: "Pop the most recent stashed prompt",
 		handler: async (ctx) => {
