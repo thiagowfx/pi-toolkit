@@ -398,23 +398,11 @@ interface PtySession {
 
 class PersistentPtyManager {
 	private readonly sessions = new Map<string, PtySession>();
-	private readonly maxBufferBytes: number;
-	private readonly usePty: boolean;
-	private readonly defaultShell: string;
-	private readonly defaultWaitMs: number;
-	private readonly idleTimeoutMs: number;
+	private readonly defaultShell = resolveDefaultShell();
 	private exitListenerAttached = false;
 	private readonly exitHandler = () => {
 		this.killAll();
 	};
-
-	constructor() {
-		this.maxBufferBytes = DEFAULT_MAX_BUFFER_BYTES;
-		this.usePty = true;
-		this.defaultShell = resolveDefaultShell();
-		this.defaultWaitMs = DEFAULT_WAIT_MS;
-		this.idleTimeoutMs = IDLE_TIMEOUT_MS;
-	}
 
 	private syncExitListener(): void {
 		const hasAlive = Array.from(this.sessions.values()).some((s) => s.alive);
@@ -444,7 +432,7 @@ class PersistentPtyManager {
 		const env = buildShellEnv();
 
 		let child: ChildProcess;
-		if (this.usePty && canUsePythonPty()) {
+		if (canUsePythonPty()) {
 			child = spawn("python3", ["-u", "-c", PYTHON_PTY_BRIDGE_SCRIPT, targetShell, ...shellArgs], {
 				cwd: resolvedCwd,
 				env,
@@ -488,8 +476,8 @@ class PersistentPtyManager {
 
 			session.totalBytes += normalized.length;
 			const combined = Buffer.concat([session.buffer, normalized]);
-			if (combined.length > this.maxBufferBytes) {
-				const overflow = combined.length - this.maxBufferBytes;
+			if (combined.length > DEFAULT_MAX_BUFFER_BYTES) {
+				const overflow = combined.length - DEFAULT_MAX_BUFFER_BYTES;
 				session.buffer = Buffer.from(combined.subarray(overflow));
 			} else {
 				session.buffer = combined;
@@ -555,7 +543,7 @@ class PersistentPtyManager {
 		}
 
 		this.refreshIdleTimer(session);
-		const effectiveWaitMs = waitMs ?? this.defaultWaitMs;
+		const effectiveWaitMs = waitMs ?? DEFAULT_WAIT_MS;
 		// The trailing newline is right for shell commands but corrupts single
 		// keystrokes sent to a TUI (it arrives as an extra "\n" keypress).
 		const payload = raw || input.endsWith("\n") ? input : `${input}\n`;
@@ -655,18 +643,14 @@ class PersistentPtyManager {
 		}
 	}
 
-	formatSessionsTable(): string {
-		return formatSessionsTable(this.list());
-	}
-
 	private refreshIdleTimer(session: PtySession): void {
 		this.clearIdleTimer(session);
-		if (!session.alive || this.idleTimeoutMs <= 0) {
+		if (!session.alive) {
 			return;
 		}
 		const timer = setTimeout(() => {
 			this.kill(session.id);
-		}, this.idleTimeoutMs);
+		}, IDLE_TIMEOUT_MS);
 		if (typeof timer === "object" && timer !== null && "unref" in timer) {
 			(timer as { unref?: () => void }).unref?.();
 		}
@@ -850,7 +834,7 @@ export default function persistentPtyExtension(pi: ExtensionAPI): void {
 			if (action === "list") {
 				updateStatus(ctx);
 				return {
-					content: [{ type: "text", text: manager.formatSessionsTable() }],
+					content: [{ type: "text", text: formatSessionsTable(manager.list()) }],
 					details: { sessions: manager.list() },
 				};
 			}
