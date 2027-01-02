@@ -11,6 +11,9 @@
  * fails after its provider retries are exhausted, one fallback attempt runs
  * with the next-cheapest model. The session context rides along read-only,
  * so questions about the current work still land.
+ *
+ * Follow-ups see the earlier asides. That history lives in memory only, and
+ * your next message clears it together with the widget.
  */
 
 import { uuidv7, type Api, type Model } from "@earendil-works/pi-ai";
@@ -66,7 +69,7 @@ const LOADING_INTERVAL_MS = 70;
 
 const SYSTEM_PROMPT = `You answer quick side questions for the user of an AI coding agent.
 The user is mid-task; this question is an aside, not new work.
-You get the current session context below. Use it when the question touches the session; otherwise answer from general knowledge.
+You get the current session context below, and any earlier side questions with your answers. Use it when the question touches the session; otherwise answer from general knowledge.
 Answer briefly and directly. Plain markdown: short paragraphs, lists, \`code\` for identifiers. No headings.
 Never suggest running tools or starting work. You only answer.`;
 
@@ -75,6 +78,7 @@ interface State {
 	busy: boolean;
 	abortController?: AbortController;
 	lastAnswer: string;
+	history: { question: string; answer: string }[];
 }
 
 function createState(): State {
@@ -83,6 +87,7 @@ function createState(): State {
 		busy: false,
 		abortController: undefined,
 		lastAnswer: "",
+		history: [],
 	};
 }
 
@@ -358,9 +363,11 @@ export default function (pi: ExtensionAPI) {
 		const candidates = fallback ? [model, fallback] : [model];
 
 		const conversation = buildConversationText(ctx);
-		const text = conversation.trim()
-			? `## Question\n${question}\n\n## Current Session Context\n${conversation}`
-			: question;
+		const earlier = state.history.map((h) => `Q: ${h.question}\nA: ${h.answer}`).join("\n\n");
+		const sections = [`## Question\n${question}`];
+		if (earlier) sections.push(`## Earlier Side Questions\n${earlier}`);
+		if (conversation.trim()) sections.push(`## Current Session Context\n${conversation}`);
+		const text = sections.join("\n\n");
 
 		const attempt = (m: Model<Api>) => {
 			const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
@@ -431,6 +438,7 @@ export default function (pi: ExtensionAPI) {
 				return;
 			}
 			state.lastAnswer = answer;
+			state.history.push({ question, answer });
 			// Headless the widget never shows; the answer would be lost.
 			if (ctx.hasUI) showAnswerWidget(ctx, answer);
 			else console.error(answer);
@@ -465,13 +473,17 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("input", (event, ctx) => {
 		if (event.source === "extension") return { action: "continue" as const };
-		if (!/^\/btw(?:\s|$)/u.test(event.text.trimStart())) hideWidget(ctx);
+		if (!/^\/btw(?:\s|$)/u.test(event.text.trimStart())) {
+			state.history = [];
+			hideWidget(ctx);
+		}
 		return { action: "continue" as const };
 	});
 
 	pi.on("session_start", (_event, ctx) => {
 		state.sessionActive = true;
 		state.lastAnswer = "";
+		state.history = [];
 		state.abortController?.abort();
 		state.abortController = undefined;
 		hideWidget(ctx);

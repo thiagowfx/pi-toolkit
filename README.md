@@ -153,7 +153,8 @@ Asks a side question without touching the conversation.
   the cheapest available model and shows the answer as markdown lines in a
   widget above the editor (capped at 8 lines, then an ellipsis).
 - `/btw` with no argument shows the last answer again.
-- The answer widget clears when you send a message.
+- A follow-up `/btw` sees the earlier asides and their answers.
+- The answer widget and that history clear when you send a message.
 - The question and the answer never enter the transcript, the session, or the
   LLM context, and the request uses a fresh session ID with no cache
   retention, so asides never touch the conversation's continuation state.
